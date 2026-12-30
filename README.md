@@ -22,7 +22,7 @@ That is all. The launcher downloads the mods the server uses (about 55 MB the fi
 
 ![The launcher window](docs/images/launcher.png)
 
-**Windows says "Windows protected your PC"?** The launcher is not signed, so Windows does not know it. Click **More info**, then **Run anyway**. If you would rather not trust a download, the full source is here and you can [build it yourself](#build-it-yourself).
+**Windows says "Windows protected your PC"?** The launcher is not signed, so Windows does not know it. Click **More info**, then **Run anyway**. If you would rather not trust a download, the full source is here and you can [build it yourself](#build-it-yourself). That only goes for this blue window. If your antivirus says it found a virus or a trojan, do not switch it off or click past it: leave the file alone and [tell us](https://github.com/lostintimes23-rgb/under-the-sand-online/issues).
 
 ## Keys
 
@@ -54,7 +54,7 @@ Your money and health are saved on the server under your account. New players st
 ## Known problems
 
 - The game itself sometimes crashes while it starts (about 2 in 100 starts, also without mods). The launcher starts it again by itself.
-- Not properly tested yet: trailers, four people in the Huntress, very long sessions, many players over the internet.
+- Not properly tested yet: trailers in tunnels, four people in the Huntress, very long sessions, many players over the internet.
 - If the server is off, the launcher shows it as `offline`. It runs on a home PC, so it is not always on.
 
 ## Something doesn't work?

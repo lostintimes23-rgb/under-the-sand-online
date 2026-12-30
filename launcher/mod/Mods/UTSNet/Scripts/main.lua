@@ -221,6 +221,7 @@ end
 local function Loading() for _, w in ipairs(All("WBP_LoadingScreen_C")) do if w:IsInViewport() then return true end end return false end
 local function Legs(h) -- the game wakes the legs of one hero only
   local m = h.CharacterMovement
+  if ok(m) and not HOST and h.Role == 1 and m.NetworkSmoothingMode ~= 2 then m.NetworkSmoothingMode = 2 end -- the game has the engine's smoothing off: other players would move in small jumps
   if ok(m) and not m:IsActive() then m:Activate(false); if h.Role > 1 and not (HOST and mine and mine:IsValid() and h:GetAddress() == mine:GetAddress()) then m:SetMovementMode(WALK, 0) end; P("legs on " .. Name(h)) end
 end
 
@@ -235,7 +236,7 @@ local function PlaceNew()
       if not placed[Name(h)] and ok(c) then
         placed[Name(h)] = true
         local to = { X = at.X + 250 + 150 * i, Y = at.Y + 250, Z = at.Z + 120 }
-        h:K2_SetActorLocation(to, false, {}, true); c:ClientSetLocation(to, ZERO); P("placed " .. Name(h) .. " " .. V(to))
+        U.Hold(h); h:K2_SetActorLocation(to, false, {}, true); c:ClientSetLocation(to, ZERO); P("placed " .. Name(h) .. " " .. V(to))
       end
     end
   end
@@ -392,7 +393,30 @@ function U.ClassOf(path) -- find a class by its path, loading its package if the
   c = StaticFindObject(path); return ok(c) and c or nil
 end
 function U.PathOf(o) local full = ok(o) and o:GetFullName(); return full and full:match("%s(.+)$") or nil end
-local function Items() local t = {}; for _, a in ipairs(All("Actor")) do if not a.bActorIsBeingDestroyed and Name(a:GetClass()):find("^_?ITEM_") then t[#t+1] = a end end return t end
+local function Items() local t = {}; for _, a in ipairs(All("__ITEM_Parent_C")) do if Name(a:GetClass()):find("^_?ITEM_") then t[#t+1] = a end end return t end -- every thing in the game is made from this class; looking through all actors took 33 ms
+-- Work that comes back every second waits in line here and one piece is done per frame: all of it in one frame was a visible jerk (100 ms and more)
+U.jobs, U.queued, U.fitAt, U.stilled = {}, {}, {}, {}
+function U.Later(what, f) if not U.queued[what] then U.queued[what] = true; U.jobs[#U.jobs+1] = { what, f } end end
+function U.Over() return os.clock() - (U.jobsFrom or 0) >= (SERVER and 0.005 or readyAt and 0.002 or 0.03) end -- this frame's time for such work is used up
+function U.NextJobs() U.jobsFrom, U.jobTurn = os.clock(), (U.jobTurn or 0) + 1
+  for _ = 1, #U.jobs do local j = table.remove(U.jobs, 1); if not j then return end; U.queued[j[1]] = nil; Try(j[1], j[2]); if U.Over() then return end end end
+-- Look at every actor of a class, a few per frame: f(actor, name, address), and f may answer true to get the same one again next time. The list is made anew
+-- for each piece, because an actor kept from an earlier frame may be gone from memory by now
+function U.Each(what, class, f, done)
+  local been, gen = {}, U.gen
+  local function Piece() if gen ~= U.gen then return end
+    local from -- making the list costs time as well, and more in a full world: whatever it took, a piece always gets something done
+    for _, a in ipairs(FindAllOf(class) or {}) do local id = a:GetAddress()
+      if not been[id] then from = from or os.clock(); local n = a:IsValid() and Name(a); local again = n and not n:find("^Default__") and not a.bActorIsBeingDestroyed and Try(what, f, a, n, id); if not again then been[id] = true end
+        if U.Over() and (again or os.clock() - from >= (SERVER and 0.004 or 0.001)) then U.Later(what, Piece); return end end end
+    if done then done() end end
+  Piece()
+end
+function U.Attached(a) -- the things that hang on this car (or on this wheel, engine)
+  local t, out = {}, {}; a:GetAttachedActors(out, true)
+  for _, x in ipairs(out) do if type(x) == "userdata" and x.get then x = x:get() end; if ok(x) and not x.bActorIsBeingDestroyed and Name(x:GetClass()):find("^_?ITEM_") then t[#t+1] = x end end
+  return t
+end
 -- Tires sit on the wheels and the air filter on the engine, not on the car, so a part's place can be a path: "WheelFL/socTire"
 function U.PartPath(item, car)
   local path, at = Socket(item), item
@@ -404,7 +428,9 @@ function U.PartPath(item, car)
     path, at = s .. "/" .. path, parent
   end
 end
-function U.PartsOf(car) local t = {}; for _, i in ipairs(Items()) do local p = U.PartPath(i, car); if p then t[p] = i end end return t end
+function U.PartsOf(car) local t = {}
+  local function Add(a, before, deep) for _, i in ipairs(U.Attached(a)) do local s = Socket(i); if s then t[before .. s] = i; if deep < 3 then Add(i, before .. s .. "/", deep + 1) end end end end
+  Add(car, "", 1); return t end
 local function CaptureCarParts(car, rec)
   if not ok(car) or not rec then return end
   rec.partSpecs = rec.partSpecs or {}; rec.items = rec.items or {}
@@ -459,23 +485,19 @@ function U.FitWheels(car, key) -- joiner: the game's own wheel update, with the 
 end
 local function TellParts() -- host
   U.TellCars(); Try("tell wheels", U.TellWheels)
-  local lists = {}
-  for _, i in ipairs(Items()) do Try("part", function()
-    local car, s = i:GetAttachParentActor(), Socket(i)
-    if s and ok(car) and Name(car:GetClass()):find("^CAR_") then
+  U.Each("parts", "Pawn", function(car, k)
+    if not Name(car:GetClass()):find("^CAR_") then return end
+    local l = {}; for _, i in ipairs(U.Attached(car)) do local s = Socket(i); if s then
       local v = {}; for n, what in ipairs(VALUES) do local o = {}; i:GetParameterCurrent(what, o, {}, {}, {}); v[n] = string.format("%.1f", o.Value or 0) end
-      local k = Name(car); lists[k] = lists[k] or { car = car }; table.insert(lists[k], s .. "=" .. Name(i:GetClass()) .. "=" .. table.concat(v, "="))
-    end
-  end) end
-  for _, pc in ipairs(All("PlayerController")) do if not pc:IsLocalPlayerController() then
-    for k, l in pairs(lists) do
-      table.sort(l); local tank = CarTank(l.car); local text = table.concat(l, ";"); local id = Name(pc) .. k
+      l[#l+1] = s .. "=" .. Name(i:GetClass()) .. "=" .. table.concat(v, "=") end end
+    if #l == 0 then return end
+    table.sort(l); local tank = CarTank(car); local text = table.concat(l, ";")
+    for _, pc in ipairs(All("PlayerController")) do if not pc:IsLocalPlayerController() then local id = Name(pc) .. k
       if sentTo[id] ~= text then sentTo[id] = text
         for n = 1, #l, 6 do pc:ClientMessage("~P|" .. k .. "|" .. (tank and tank.Fuel or -1) .. "|" .. (n == 1 and 1 or 0) .. "|" .. table.concat(l, ";", n, math.min(n + 5, #l)), FName("UTN"), 0.0) end
         P("parts sent " .. k .. " " .. #l .. " fuel " .. tostring(tank and tank.Fuel))
-      end
-    end
-  end end
+      end end end
+  end)
 end
 local function Heard(text) -- joiner
   local car, fuel, first, rest = text:match("^~P|([^|]+)|([^|]+)|(%d)|(.*)$")
@@ -492,33 +514,36 @@ local function FitParts() -- joiner: put the shared parts where the host has the
   end
   if not next(wanted) and not next(U.wheels) then return end
   U.MatchCars()
-  for _, c in ipairs(All("Pawn")) do local k = U.keyOf[Name(c)]; if k then Try("wheels", U.FitWheels, c, k) end end
-  local items = Items()
-  local alive = {}; for _, i in ipairs(items) do alive[i:GetAddress()] = Name(i) end
-  local held = {}; for _, w in pairs(wanted) do for _, p in pairs(w.parts) do if p.itemAddr and (not alive[p.itemAddr] or p.itemName and alive[p.itemAddr] ~= p.itemName) then p.itemAddr, p.itemName = nil, nil end; if p.itemName then held[p.itemName] = true end end end
-  for n in pairs(fitted) do if not held[n] then fitted[n] = nil end end
-  for _, car in ipairs(All("Pawn")) do
-    local w = wanted[U.keyOf[Name(car)] or ""]
-    if w then
+  local alive, loose = {}, {}
+  U.Each("fitparts", "__ITEM_Parent_C", function(i, n, id) local k = Name(i:GetClass()); if k:find("^_?ITEM_") then alive[id] = n; loose[k] = loose[k] or {}; table.insert(loose[k], id) end end, function()
+    local held = {}; for _, w in pairs(wanted) do for _, p in pairs(w.parts) do if p.itemAddr and (not alive[p.itemAddr] or p.itemName and alive[p.itemAddr] ~= p.itemName) then p.itemAddr, p.itemName = nil, nil end; if p.itemName then held[p.itemName] = true end end end
+    for n in pairs(fitted) do if not held[n] then fitted[n] = nil end end
+    local turn, things, state = nil, nil, {}
+    local function Thing(id) if turn ~= U.jobTurn then turn, things = U.jobTurn, {}; for _, i in ipairs(FindAllOf("__ITEM_Parent_C") or {}) do things[i:GetAddress()] = i end end
+      local i = things[id]; if ok(i) and not i.bActorIsBeingDestroyed and Name(i) == alive[id] then return i end end
+    U.Each("fitparts", "Pawn", function(car, name, addr)
+      local key = U.keyOf[name]; if not key then return end
+      local w = wanted[key]; local st = state[addr]
+      if not st then st = { did = {}, done = 0, missing = {} }; state[addr] = st; Try("wheels", U.FitWheels, car, key) end
+      if not w then return end
       local tank = CarTank(car); if tank and w.fuel and w.fuel >= 0 and not w.fueled then tank.Fuel = w.fuel; w.fueled = true end
-      local done, missing = 0, {}
-      for s, p in pairs(w.parts) do
-        local attached
-        for _, i in ipairs(items) do local parent = i:GetAttachParentActor(); if Name(i:GetClass()) == p.class and ok(parent) and Name(parent) == Name(car) and Socket(i) == s then attached = i; break end end
-        if attached then p.itemAddr, p.itemName = attached:GetAddress(), Name(attached); fitted[p.itemName] = true; done = done + 1
-        elseif p.itemAddr and TEST and not alive[p.itemAddr] and sec % 4 < 2 then P("  lost part " .. s .. " valid false" .. " car " .. Name(car) .. " others " .. #items) end
-        if not attached and p.itemAddr and alive[p.itemAddr] then done = done + 1 elseif not attached and ok(car.VehicleMesh) then
+      local onCar; local function On() onCar = {}; for _, i in ipairs(U.Attached(car)) do local s = Socket(i); if s then local k = s .. "/" .. Name(i:GetClass()); onCar[k] = onCar[k] or i end end end; On()
+      for s, p in pairs(w.parts) do if not st.did[s] then st.did[s] = true
+        local attached = onCar[s .. "/" .. p.class]
+        if attached then p.itemAddr, p.itemName = attached:GetAddress(), Name(attached); fitted[p.itemName] = true; st.done = st.done + 1
+        elseif p.itemAddr and alive[p.itemAddr] then st.done = st.done + 1
+        elseif ok(car.VehicleMesh) then
           local at, best, far = car.VehicleMesh:GetSocketLocation(FName(s)), nil, 400
-          for _, i in ipairs(items) do if not fitted[Name(i)] and Name(i:GetClass()) == p.class then local l = i:K2_GetActorLocation(); local d = math.sqrt((l.X-at.X)^2 + (l.Y-at.Y)^2 + (l.Z-at.Z)^2); if d < far then best, far = i, d end end end
-          if best then fitted[Name(best)] = true; p.itemAddr = best:GetAddress(); p.itemName = Name(best); done = done + 1
-            pcall(function() best.RootComponent:SetCollisionEnabled(3) end); Try("fit", function() best:AttachItem(car, car.VehicleMesh, FName(s)) end)
+          for _, id in ipairs(loose[p.class] or {}) do if not fitted[alive[id]] then local i = Thing(id); if i then local d = Dist(i:K2_GetActorLocation(), at); if d < far then best, far = i, d end end end end
+          if best then fitted[Name(best)] = true; p.itemAddr = best:GetAddress(); p.itemName = Name(best); st.done = st.done + 1
+            U.fitAt[addr] = sec; pcall(function() best.RootComponent:SetCollisionEnabled(3) end); Try("fit", function() best:AttachItem(car, car.VehicleMesh, FName(s)) end)
             local n = 0; for x in p.v:gmatch("[^=]+") do n = n + 1; local what = VALUES[n]; Try("value", function() best:SetParameterCurrent(what, tonumber(x), false, 0) end) end
-          else missing[#missing+1] = s; if TEST and sec % 10 < 2 then local d9, w9, n9 = 1e9, "", 0; for _, i in ipairs(items) do if Name(i:GetClass()) == p.class then n9 = n9 + 1; local d = Dist(i:K2_GetActorLocation(), at); if d < d9 then d9 = d; w9 = "r" .. i.Role .. " fitted " .. tostring(fitted[Name(i)]) .. " hidden " .. tostring(i.bHidden) end end end; P(string.format("  no %s %s: %d, nearest %.0f %s", s, p.class, n9, d9, w9)) end end
-        end
-      end
-      local say = done .. " fitted, missing " .. table.concat(missing, " "); if w.said ~= say then w.said = say; P(Name(car) .. " parts " .. say) end
-    end
-  end
+          else st.missing[#st.missing+1] = s end
+          if U.Over() then return true end -- the rest of this car in the next frame
+        end end end
+      local say = st.done .. " fitted, missing " .. table.concat(st.missing, " "); if w.said ~= say then w.said = say; P(name .. " parts " .. say) end
+    end)
+  end)
 end
 
 -- ---------- talking: joiner -> host through ServerCamera (a word the game ignores), host -> joiner through ClientMessage
@@ -534,7 +559,7 @@ local function ToHost(...)
   local pc = MyPC(); if pc then pc:ServerCamera(FName("~" .. table.concat(words, "|"))) end
 end
 function ToAll(text, except) for _, pc in ipairs(All("PlayerController")) do if not pc:IsLocalPlayerController() and not (except and Name(pc) == except) then pc:ClientMessage("~" .. text, FName("UTN"), 0.0) end end end -- ToAll is declared at the top
-U.ASKS = { A = 2, B = 1, F = 0, G = 2, H = 2, J = 1, L = 0, N = 4, Q = 1, S = 2, V = 6, W = 3, X = 0, Y = 0, Z = 0 } -- message -> words it needs
+U.ASKS = { A = 2, B = 1, D = 3, E = 2, F = 0, G = 2, H = 2, J = 1, L = 0, N = 4, Q = 1, S = 2, V = 6, W = 3, X = 0, Y = 0, Z = 0 } -- message -> words it needs
 U.budget = {}
 function U.Refuse(from, why) -- one line per player and reason, never one per message
   U.refused = U.refused or {}; local k = (ok(from) and Name(from) or "?") .. " " .. why
@@ -621,22 +646,24 @@ local function Hands() -- joiner, a few times a second
     end
   end
 end
-local function WatchThings() -- joiner, once a second: remember where things lie, and drop what somebody else has taken
-  local held = Held(); local h = MyHero()
-  for _, i in ipairs(Items()) do
-    local id = Name(i)
+local function WatchThings() -- joiner, once a second: remember where things lie, and drop what somebody else has taken. Those far away every 5th time
+  local turn, held, h, at; U.watchRound = (U.watchRound or 0) + 1; local round, n0 = U.watchRound, 0
+  U.Each("watch things", "__ITEM_Parent_C", function(i, id)
+    if turn ~= U.jobTurn then turn, held, h = U.jobTurn, Held(), MyHero(); at = h and h:K2_GetActorLocation() end
+    n0 = n0 + 1; local l = i:K2_GetActorLocation()
+    if lastPos[id] and at and (n0 + round) % 5 ~= 0 and math.abs(l.X - at.X) + math.abs(l.Y - at.Y) > 3000 then return end
+    if not Name(i:GetClass()):find("^_?ITEM_") then return end
     if i.Role == 3 and not i.bTearOff and not mineItem[id] and not held[id] and not ok(i:GetAttachParentActor()) then
       -- made on this computer only. If it appeared after the spawn book was opened, hand it to the host for everybody
       U.localItems[id] = U.localItems[id] or sec
-      if U.SHARE and h and U.menuAt and sec - U.menuAt <= 300 and U.localItems[id] >= U.menuAt and sec - U.localItems[id] >= 2 and Dist(i:K2_GetActorLocation(), h:K2_GetActorLocation()) < 1500 then
-        ToHost("N", U.PathOf(i:GetClass()), Pos(i:K2_GetActorLocation()), string.format("%.0f", i:K2_GetActorRotation().Yaw), Values(i), "")
-        P("my mod spawned " .. Name(i:GetClass()) .. "; sent to the server to make it shared"); i:K2_DestroyActor(); goto continue
+      if U.SHARE and h and U.menuAt and sec - U.menuAt <= 300 and U.localItems[id] >= U.menuAt and sec - U.localItems[id] >= 2 and Dist(l, at) < 1500 then
+        ToHost("N", U.PathOf(i:GetClass()), Pos(l), string.format("%.0f", i:K2_GetActorRotation().Yaw), Values(i), "")
+        P("my mod spawned " .. Name(i:GetClass()) .. "; sent to the server to make it shared"); i:K2_DestroyActor(); return
       end
     end
     if i.bTearOff and not mineItem[id] and not held[id] then i:K2_DestroyActor(); P("gone " .. id)
     elseif i.Role == 1 and not mineItem[id] and not held[id] then lastPos[id] = Where(i); local on = i:GetAttachParentActor(); U.lastCar[id] = ok(on) and Pos(on:K2_GetActorLocation()) or nil end
-    ::continue::
-  end
+  end)
 end
 local dying = {}
 function H.H(w, from) -- host: somebody took it
@@ -765,7 +792,7 @@ function U.SeatsOf(car) -- { X, Y, Z = where a passenger's hero goes, dx, dy = h
 end
 local function Sit(hero, car, n)
   local s = U.SeatsOf(car)[n]; if not s then return end
-  hero:SetActorEnableCollision(false); hero.CharacterMovement:SetMovementMode(0, 0); hero:K2_AttachToActor(car, FName("None"), 2, 1, 2, false)
+  U.Seated(hero); hero:SetActorEnableCollision(false); hero.CharacterMovement:SetMovementMode(0, 0); hero:K2_AttachToActor(car, FName("None"), 2, 1, 2, false)
   hero:K2_SetActorRelativeLocation({ X = s.X, Y = s.Y, Z = s.Z }, false, {}, true)
 end
 local function Stand(hero, car, n) -- beside his own door, so nobody lands on somebody else
@@ -865,9 +892,10 @@ end
 U.softHero = {}
 function U.SoftRiders() -- the server takes a passenger's collision away, but that is not sent to the other games: there he would push the car from the inside
   local me = MyHero(); local mine = me and me:GetAddress(); local seen = {}
+  local new = me and sec - readyAt < 25 and ok(me.ImInCar) and me.ImInCar:K2_GetActorLocation() -- just out of the tunnel: also those who stand at my car, they are about to get in
   for _, h in ipairs(All("BP_Hero_C")) do local id = h:GetAddress()
     if id ~= mine then seen[id] = true; local a = h:GetAttachParentActor()
-      if ok(a) and Name(a:GetClass()):find("^CAR_") then if h:GetActorEnableCollision() then h:SetActorEnableCollision(false); U.softHero[id] = true end
+      if ok(a) and Name(a:GetClass()):find("^CAR_") or not ok(a) and not ok(h.PlayerState) or new and Dist(h:K2_GetActorLocation(), new) < 700 then if h:GetActorEnableCollision() then h:SetActorEnableCollision(false); U.softHero[id] = true end
         local b = ok(h.childCharacter) and h.childCharacter.ChildActor; if ok(b) and b:GetActorEnableCollision() then b:SetActorEnableCollision(false) end
       elseif U.softHero[id] then U.softHero[id] = nil; h:SetActorEnableCollision(true) end end end
   for id in pairs(U.softHero) do if not seen[id] then U.softHero[id] = nil end end
@@ -883,8 +911,10 @@ end
 U.wheelRest = {}
 function U.WheelsDown() -- a car that somebody else drives (or nobody) has no physics in my game: its wheels hang still at one height. Put each on the ground, as its springs would
   local me, K = MyHero(), StaticFindObject("/Script/Engine.Default__KismetSystemLibrary"); if not me or not ok(K) then return end
-  local at, seen, black = me:K2_GetActorLocation(), {}, { R = 0, G = 0, B = 0, A = 0 }
-  for _, c in ipairs(All("Pawn")) do if Name(c:GetClass()):find("^CAR_") and not c.bActorIsBeingDestroyed and ok(c.VehicleMesh) then
+  local at, seen, black = me:K2_GetActorLocation(), {}, { R = 0, G = 0, B = 0, A = 0 }; U.wheelRound = (U.wheelRound or 0) + 1
+  for n0, c in ipairs(All("Pawn")) do local rest = U.wheelRest[c:GetAddress()]; local glide = U.glide[c:GetAddress()]
+    if rest and (rest.ticks or 0) == 0 and (n0 + U.wheelRound) % 10 ~= 0 and not (glide and glide.putAt and Lib():GetRealTimeSeconds(c) - glide.putAt < 0.2) then seen[c:GetAddress()] = true
+    elseif Name(c:GetClass()):find("^CAR_") and not c.bActorIsBeingDestroyed and ok(c.VehicleMesh) then
     local l = c:K2_GetActorLocation(); local id = c:GetAddress()
     -- a car that I do not drive follows the server. With physics of its own here (after a tunnel) it fights the server's place and shakes
     if c.Role == 1 and c.VehicleMesh:IsSimulatingPhysics(FName("None")) and not (ok(me.ImInCar) and me.ImInCar:GetAddress() == id) then
@@ -908,7 +938,7 @@ function U.RideView() if riding and not (MyHero() and ok(MyHero().ImInCar)) then
 if not HOST then LoopAsync(50, function() if readyAt and sec > readyAt + 4 and not crossing and not U.leaving then ExecuteInGameThread(function() if not crossing and not U.leaving then Try("wheels down", U.WheelsDown) end end) end return false end) end
 if not HOST then RegisterKeyBind(Key.C, function() ExecuteInGameThread(function() Try("ride view", U.RideView) end) end)
   LoopAsync(10, function() if riding or U.turnCar or U.getOut then ExecuteInGameThread(function() if not crossing and not U.leaving then Try("ride turn", U.RideTurn) end end) end return false end)
-  LoopAsync(100, function() if readyAt and sec > readyAt + 4 and not crossing and not U.leaving then ExecuteInGameThread(function() if not crossing and not U.leaving then Try("soft riders", U.SoftRiders); Try("own look", U.OwnLook) end end) end return false end) end
+  LoopAsync(100, function() if readyAt and not crossing and not U.leaving then ExecuteInGameThread(function() if not crossing and not U.leaving then Try("soft riders", U.SoftRiders); if sec > readyAt + 4 then Try("own look", U.OwnLook) end end end) end return false end) end
 local tunnelTested = false
 local function Far() -- test only
   if not (HOST and TEST and readyAt) or E("TUNNEL") or E("CRASH") or sec ~= readyAt + 34 then return end
@@ -924,6 +954,29 @@ local function Soften() local me = MyHero(); for _, h in ipairs(All("BP_Hero_C")
 -- ---------- the next region, fainting, saving
 local function Level() return All("CONT_Level_C")[1] end
 local gates = {}
+
+-- ---------- on foot: the game sets the speed (walk, sprint, crouch) only in the game of the player himself. A server that does not know it
+-- walks him at the old speed and pulls him back all the time. So he tells his speed and height, and the server takes his place from him.
+U.gait, U.feet = {}, {}
+function H.E(w, from) if HOST then U.gait[Name(from)] = { U.Num(w[1], 50, 1500, 350), U.Num(w[2], 30, 120, 88) } end end
+function U.Trust(h, yes) local m = h.CharacterMovement; if ok(m) then m.bIgnoreClientMovementErrorChecksAndCorrection = yes; m.bServerAcceptClientAuthoritativePosition = yes end end
+function U.Hold(h) if HOST and ok(h) then U.feet[Name(h)] = os.clock(); U.Trust(h, false) end end -- the server is moving him: for a moment the server is right
+function U.Seated(h) if HOST and ok(h) then U.Hold(h); local m = h.CharacterMovement; if ok(m) then m.bIgnoreClientMovementErrorChecksAndCorrection = true end end end -- on a seat the car decides where he is: no corrections, they shake his view
+function U.Feet()
+  for _, pc in ipairs(All("PlayerController")) do local h = pc.Pawn
+    if not pc:IsLocalPlayerController() and ok(h) and Name(h:GetClass()) == "BP_Hero_C" then
+      local id, m, g = Name(h), h.CharacterMovement, U.gait[Name(pc)]
+      if ok(m) then
+        if ok(h:GetAttachParentActor()) then U.Seated(h) elseif m.MovementMode == 0 or not U.feet[id] then U.Hold(h) -- in a car or on a seat, or new
+        elseif os.clock() - U.feet[id] > 1.5 and not m.bServerAcceptClientAuthoritativePosition then U.Trust(h, true); if not U.trustSaid then U.trustSaid = true; P("players on foot lead their own steps") end end
+        if g then if math.abs(m.MaxWalkSpeed - g[1]) > 0.5 then m.MaxWalkSpeed = g[1] end
+          local c = h.CapsuleComponent; if math.abs(c:GetUnscaledCapsuleHalfHeight() - g[2]) > 0.5 then c:SetCapsuleHalfHeight(g[2], true) end end
+      end end end end
+function U.TellGait() local h = MyHero(); if not h or ok(h.ImInCar) then return end
+  if riding then local m = h.CharacterMovement; if ok(riding) and ok(h:GetAttachParentActor()) and m.MovementMode ~= 0 then m:SetMovementMode(0, 0) end return end -- on a seat nobody walks or falls
+  local s = string.format("%.0f|%.0f", h.CharacterMovement.MaxWalkSpeed, h.CapsuleComponent:GetUnscaledCapsuleHalfHeight())
+  if s ~= U.gaitSaid or U.gaitGen ~= U.gen or sec - (U.gaitAt or -99) >= 10 then U.gaitSaid, U.gaitGen, U.gaitAt = s, U.gen, sec; ToHost("E", s:match("^[^|]+"), s:match("[^|]+$")) end end
+LoopAsync(HOST and 100 or 50, function() ExecuteInGameThread(function() if crossing or U.leaving or serverTraveling or not readyAt then return end; if HOST then Try("feet", U.Feet) else Try("gait", U.TellGait) end end) return false end)
 local function Tunnel() -- clients report crossing; the headless authority also watches replicated player pawns
   if tunnelled or crossing then return end
   if HOST then
@@ -954,7 +1007,8 @@ local function HookTravel()
   if Fresh(cb) then Try("hook SetBiomToGo", function() RegisterHook(cb, function(self) P("travel trace: native SetBiomToGo returned on " .. ROLE .. (U.serverOwnTravel and " during UTSNet travel" or ", called by the game itself")) end) end); P("watch SetBiomToGo") end
   if Fresh(p .. "GoToNextBiom") then Try("hook GoToNextBiom", function() RegisterHook(p .. "GoToNextBiom", function() P("travel trace: native GoToNextBiom returned on " .. ROLE) end) end); P("watch GoToNextBiom") end
   -- nobody leaves the region alone: the last box of each tunnel is switched off (the fading box before it stays) and watched here
-  for _, x in ipairs(All("BoxComponent")) do local id = x:GetAddress(); if soft[id] == nil then local o = x:GetOwner(); soft[id] = false
+  local boxes = {}; for _, a in ipairs(All("BP_ChangeBiom_C")) do for _, n in ipairs({ "boxTransit", "boxStartFade" }) do local x = a[n]; if x and ok(x) then boxes[#boxes+1] = x end end end
+  for _, x in ipairs(boxes) do local id = x:GetAddress(); if soft[id] == nil then local o = x:GetOwner(); soft[id] = false
     if ok(o) and Name(o:GetClass()) == "BP_ChangeBiom_C" then
       local e = x:GetScaledBoxExtent(); P("biombox " .. Name(x) .. " to " .. o.GoToBiom:ToString() .. " at " .. V(x:K2_GetComponentLocation()) .. " extent " .. V(e))
       -- Off on the server too: a remote player's pawn overlapping it there made the game start its own region change
@@ -1167,7 +1221,7 @@ local function TakeSeat() -- joiner: back into the car, then the picture opens
 end
 function H.F(w, from) local h, at = from.Pawn, anchor; if not ok(h) or not at then return end
   for _, o in ipairs(All("BP_Hero_C")) do if placed[Name(o)] and Name(o) ~= Name(h) then local l = o:K2_GetActorLocation(); if l.Z > -3000 and l.X ~= 0 then at = l end end end
-  local to = { X = at.X + 200, Y = at.Y + 200, Z = at.Z + 150 }; h:K2_SetActorLocation(to, false, {}, true); from:ClientSetLocation(to, ZERO); P("woke up beside the others " .. V(to)) end
+  local to = { X = at.X + 200, Y = at.Y + 200, Z = at.Z + 150 }; U.Hold(h); h:K2_SetActorLocation(to, false, {}, true); from:ClientSetLocation(to, ZERO); P("woke up beside the others " .. V(to)) end
 local function Faint() local s, ps = MyStats(); if not ps or not restored then return end
   local h = MyHero(); local deep = h and h:K2_GetActorLocation().Z < -20000
   local hp = ps.StatHealth; if (type(hp) == "number" and hp <= 4) or deep then ps.StatHealth = 50; for _, k in ipairs({ "StatHungry", "StatThirst", "StatSleep" }) do local v = ps[k]; if type(v) == "number" then ps[k] = math.max(v, 40) end end; P("fainted"); if h and not ok(h.ImInCar) and not riding then ToHost("F") end end end
@@ -1196,8 +1250,7 @@ end
 -- the ground instead of beside the server's hidden hero.
 function U.Solid(c, on) -- a car with every part on it
   c:SetActorEnableCollision(on)
-  for _, i in ipairs(Items()) do local p = i:GetAttachParentActor(); if ok(p) and Name(p:GetClass()):find("^_?ITEM_") then p = p:GetAttachParentActor() end
-    if ok(p) and p:GetAddress() == c:GetAddress() and i:GetActorEnableCollision() ~= on then i:SetActorEnableCollision(on) end end
+  for _, i in pairs(U.PartsOf(c)) do if i:GetActorEnableCollision() ~= on then i:SetActorEnableCollision(on) end end
 end
 local function ParkFarCars()
   if not SERVER then return end
@@ -1221,7 +1274,7 @@ local function ParkFarCars()
       if ghostOf then
         local clear = true
         for _, o in ipairs(All("Pawn")) do if o:GetAddress() == ghostOf and Dist(o:K2_GetActorLocation(), at) < 900 then clear = false end end
-        if clear then U.ghostCars[id] = nil; pcall(U.Solid, c, true); P("vehicle " .. Name(c) .. " has room again; collision back on") else pcall(U.Solid, c, false) end
+        if clear then U.ghostCars[id] = nil; pcall(U.Solid, c, true); P("vehicle " .. Name(c) .. " has room again; collision back on") elseif U.ghostSec ~= sec and sec % 3 == 0 then U.ghostSec = sec; pcall(U.Solid, c, false) end
       elseif activelyDriven and parkedVehicles[id] then
         pcall(function() c:SetPhysics(true); c:ForceNetUpdate() end); parkedVehicles[id] = nil; P("woke driven vehicle " .. Name(c))
       elseif not activelyDriven then
@@ -1476,20 +1529,148 @@ end
 U.SHARE = E("SHARE_SPAWNS", "1") ~= "0"
 U.localCars, U.sharedRecs, U.sharedBy, U.shareN = {}, {}, {}, 0
 if not HOST and U.SHARE and RegisterKeyBind and Key and Key.N then RegisterKeyBind(Key.N, function() U.menuAt = sec end) end
-function U.MoveTrailers() -- client: the server's place for a trailer arrives, but the game never applies it, so it would hang where it was made
-  for _, c in ipairs(All("Vehicle_Demo_TrailerBase_C")) do
-    if c.Role == 1 and not c.bActorIsBeingDestroyed and ok(c.VehicleMesh) and not c.VehicleMesh:IsSimulatingPhysics(FName("None")) then
+-- ---------- cars somebody else drives: the car system of the game shows them in three uneven steps, 20 times a second (24 cm, 0, 7, 24, ...). Whoever rides
+-- along or stands beside the road sees that as shaking. So here the car follows the server's place with a speed of its own, a little every frame.
+U.glide = {} -- car address -> { states from the server, clock }. The server sends place, turn and speed with the time they were measured, 20 times a second
+U.GLIDE_BEHIND = 0.11 -- shown this much late, so that there is nearly always a next place to move towards
+function U.StopGlide(id, c) local g = U.glide[id]; if g and g.on then g.on = false; if c and ok(c) then c:SetShouldSyncWithServer(true) end end end
+local function Turn(x, y) return (y - x + 180) % 360 - 180 end
+function U.CarState(c, s) -- the message arrived
+  if not ok(c) or c.Role ~= 1 then return end
+  local id, now, t = c:GetAddress(), Lib():GetRealTimeSeconds(c), s.Timestamp; local p, r, v = s.Position, s.Rotation, s.Velocity
+  local g = U.glide[id]; if not g then g = { q = {} }; U.glide[id] = g end; local q = g.q; local last = q[#q]
+  if last and (t <= last.t or t - last.t > 1 or math.abs(p.X - last[1]) + math.abs(p.Y - last[2]) + math.abs(p.Z - last[3]) > 1500 + 400 * (t - last.t) * 40) then if t <= last.t and last.t - t < 1 then return end; g.q, g.off = {}, nil; q = g.q end -- late, a new driver, or put somewhere else
+  q[#q+1] = { p.X, p.Y, p.Z, r.Pitch, r.Yaw, r.Roll, v.X, v.Y, v.Z, t = t }; if #q > 12 then table.remove(q, 1) end
+  local off = now - t; if not g.off then g.off = off else g.off = g.off + (off - g.off) * (off < g.off and 0.12 or 0.015) end -- how far his clock is from mine, with the usual travel time in it
+  g.heard = now
+end
+function U.Glide()
+  if not next(U.glide) then return end
+  local me = MyHero(); if not me then return end
+  local now = Lib():GetRealTimeSeconds(me); if now <= (U.glideAt or 0) and now > (U.glideAt or 0) - 5 then return end; U.glideAt = now
+  local mineCar = ok(me.ImInCar) and me.ImInCar:GetAddress(); local seen = {}
+  for _, c in ipairs(All("Pawn")) do local id = c:GetAddress(); local g = U.glide[id]; if g then seen[id] = true; local q = g.q
+    if c.Role ~= 1 or id == mineCar or not ok(c.VehicleMesh) or c.VehicleMesh:IsSimulatingPhysics(FName("None")) or now - (g.heard or 0) > 0.6 then U.StopGlide(id, c); if now - (g.heard or 0) > 0.6 then U.glide[id] = nil end
+    elseif #q >= (g.on and 2 or 3) then
+      local t = now - g.off - U.GLIDE_BEHIND; while #q > 2 and q[2].t <= t do table.remove(q, 1) end
+      local a, b = q[1], q[2]; local h = b.t - a.t; local k = (t - a.t) / h; local o = {}
+      if k <= 1 then k = math.max(0, k); local k2, k3 = k * k, k * k * k -- a curve through both places with the right speed at both ends
+        for n = 1, 3 do o[n] = (2 * k3 - 3 * k2 + 1) * a[n] + (k3 - 2 * k2 + k) * h * a[n + 6] + (3 * k2 - 2 * k3) * b[n] + (k3 - k2) * h * b[n + 6] end
+        for n = 4, 6 do o[n] = a[n] + Turn(a[n], b[n]) * k end
+      else local more = math.min(t - b.t, 0.2); for n = 1, 3 do o[n] = b[n] + b[n + 6] * more end; for n = 4, 6 do o[n] = b[n] + Turn(a[n], b[n]) / h * math.min(more, 0.1) end end -- the next message is late: go on at the same speed
+      if not g.on then g.on = true; local p, r = c:K2_GetActorLocation(), c:K2_GetActorRotation(); local w = { p.X - o[1], p.Y - o[2], p.Z - o[3], Turn(o[4], r.Pitch), Turn(o[5], r.Yaw), Turn(o[6], r.Roll) }; if math.abs(w[1]) + math.abs(w[2]) + math.abs(w[3]) < 800 then g.from, g.fromAt = w, now end -- ease over from where the game had it
+        c:SetShouldSyncWithServer(false); if not U.glideSaid then U.glideSaid = true; P("cars of others glide " .. Name(c)) end end
+      if g.from then local e = (now - g.fromAt) / 0.35; if e >= 1 then g.from = nil else local m = 1 - e * e * (3 - 2 * e); for n = 1, 6 do o[n] = o[n] + g.from[n] * m end end end
+      local l = g.put; local moved = not l; if l then for n = 1, 6 do if math.abs(o[n] - l[n]) > 0.03 then moved = true end end end
+      if moved or now - (g.putAt or 0) > 1 then g.put, g.putAt = o, now; c:K2_SetActorLocationAndRotation({ X = o[1], Y = o[2], Z = o[3] }, { Pitch = o[4], Yaw = o[5], Roll = o[6] }, false, {}, true) end
+    else g.put = nil end end end
+  for id in pairs(U.glide) do if not seen[id] then U.glide[id] = nil end end
+end
+if not HOST then Try("car state hook", function() RegisterHook("/Script/VehicleSystemPlugin.VehicleSystemBase:Client_ReceiveNetState", function(self, s) if U.leaving or crossing or not readyAt then return end; Try("car state", function() U.CarState(self:get(), s:get()) end) end) end) end
+if not HOST then LoopAsync(4, function() ExecuteInGameThread(function() if readyAt and sec > readyAt + 3 and not crossing and not U.leaving then Try("glide", function() U.Glide() end) end end) return false end) end
+-- Parts and wheels that are put on my car while it is already free to move give it a push, and it could land on its roof. For the first seconds after
+-- a tunnel, and just after a part went on, a jump in speed that no engine can make is taken back. Driving, braking and landing go on as usual
+function U.Steady()
+  local me = MyHero(); local c = me and me.ImInCar; if not ok(c) or not ok(c.VehicleMesh) then U.steady = nil return end
+  local id = c:GetAddress(); local on = sec - readyAt < 25 or sec - (U.fitAt[id] or -99) <= 2; if not on then U.steady = nil return end
+  local m, now, none = c.VehicleMesh, Lib():GetRealTimeSeconds(c), FName("None"); local was = U.steady; if was and was.t == now then return end
+  if not m:IsSimulatingPhysics(none) then U.steady = nil return end
+  if sec - readyAt < 25 and (not was or was.id ~= id) then Try("soft riders", U.SoftRiders); was = { t = now - 0.02, id = id, X = 0, Y = 0, Z = 0, x = 0, y = 0, z = 0 } end -- a car that just came out of the tunnel stands still
+  local v, w = m:GetPhysicsLinearVelocity(none), m:GetPhysicsAngularVelocityInDegrees(none); local n = { t = now, id = id, X = v.X, Y = v.Y, Z = v.Z, x = w.X, y = w.Y, z = w.Z }
+  if was and was.id == id and now - was.t < 0.3 then
+    local dt = now - was.t; local most, spin = 60 + 2500 * dt, 30 + 700 * dt; local fix = false
+    local speed, before = math.sqrt(n.X ^ 2 + n.Y ^ 2), math.sqrt(was.X ^ 2 + was.Y ^ 2)
+    if math.sqrt((n.X - was.X) ^ 2 + (n.Y - was.Y) ^ 2) > most and speed > before then n.X, n.Y, fix = was.X, was.Y, true end
+    if n.Z > math.max(was.Z, 0) + most then n.Z, fix = math.max(was.Z, 0), true end
+    if math.sqrt((n.x - was.x) ^ 2 + (n.y - was.y) ^ 2 + (n.z - was.z) ^ 2) > spin and n.x ^ 2 + n.y ^ 2 + n.z ^ 2 > was.x ^ 2 + was.y ^ 2 + was.z ^ 2 then n.x, n.y, n.z, fix = was.x / 2, was.y / 2, was.z / 2, true end
+    if fix then m:SetPhysicsLinearVelocity({ X = n.X, Y = n.Y, Z = n.Z }, false, none); m:SetPhysicsAngularVelocityInDegrees({ X = n.x, Y = n.y, Z = n.z }, false, none)
+      if (U.steadyN or 0) < 12 then U.steadyN = (U.steadyN or 0) + 1; P(string.format("held my car: a push of %.0f, spin %.0f", math.sqrt((v.X - was.X) ^ 2 + (v.Y - was.Y) ^ 2 + (v.Z - was.Z) ^ 2), math.sqrt(w.X ^ 2 + w.Y ^ 2 + w.Z ^ 2))) end end
+  end
+  U.steady = n
+end
+if not HOST then LoopAsync(4, function() ExecuteInGameThread(function() if readyAt and not crossing and not U.leaving then Try("steady", U.Steady) end end) return false end) end
+-- ---------- trailers. The game's own hitch does the pulling and tells the server about it, but only where the trailer has physics: that is in the
+-- game of the driver and on the server. Everybody else sees the trailer hang on the hitch of the car, which already moves smoothly there
+U.towState, U.towMine, U.trailerSpot, U.trailerParked = {}, nil, {}, {}
+function U.TowCar(t) -- the car this trailer hangs on
+  local h = t.Trailer_Hitch; if not ok(h) then return nil end
+  local o = {}; h:GetIsHitched(o); if not o.isHitched then return nil end
+  local w = h.TowHitch; local c = ok(w) and w:GetOwner(); return ok(c) and not c.bActorIsBeingDestroyed and c:GetAddress() ~= t:GetAddress() and c or nil end
+function U.TrailerPhysics(t, on)
+  local m, none = t.VehicleMesh, FName("None"); if not ok(m) or m:IsSimulatingPhysics(none) == on then return false end
+  t:SetPhysics(on); if m:IsSimulatingPhysics(none) ~= on then m:SetSimulatePhysics(on) end; if on then m:WakeAllRigidBodies() end; return true end
+function H.D(w, from) -- server: a player on foot hitched a trailer to a car, or took it off
+  if not HOST or not ok(from) or not ok(from.Pawn) then return end
+  local at, on, car = UnPos(w[1]), w[2] == "1", UnPos(w[3]); if not at then U.Refuse(from, "bad ~D"); return end
+  local here = from.Pawn:K2_GetActorLocation(); if Dist(here, at) > 3000 then U.Refuse(from, "~D too far"); return end
+  local t, far = nil, 800; for _, x in ipairs(All("Vehicle_Demo_TrailerBase_C")) do local d = Dist(x:K2_GetActorLocation(), at); if d < far then t, far = x, d end end
+  if not t then return end; local now = U.TowCar(t)
+  if not on then if now then t.Trailer_Hitch:Unhitch(); P("trailer taken off " .. Name(now)) end return end
+  if now or not car then return end
+  local c, near = nil, 800; for _, x in ipairs(All("Pawn")) do if Name(x:GetClass()):find("^CAR_") and ok(x.Vehicle_Hitch) then local d = Dist(x:K2_GetActorLocation(), car); if d < near then c, near = x, d end end end
+  if c and Dist(c.Vehicle_Hitch:K2_GetComponentLocation(), t.Trailer_Hitch:K2_GetComponentLocation()) < 600 then U.TrailerPhysics(t, true); c:HitchTrailer(t, c); if not U.TowCar(t) then c.Vehicle_Hitch:Hitch(t.Trailer_Hitch, 0.0) end; P("trailer hitched to " .. Name(c) .. " " .. tostring(U.TowCar(t) ~= nil)) end
+end
+function U.TowTold(t) -- client: my game hitched it or took it off. From a driver the server hears that by itself, from somebody on foot it does not
+  local id, c, im = t:GetAddress(), U.TowCar(t), t.ImHitched == true; local was = U.towState[id]; local on = c ~= nil; if was and was.on ~= on and im ~= on then t.ImHitched = on; im = on; U.towState[id] = { on = on, im = im }; return c end; U.towState[id] = { on = on, im = im }
+  if was and (was.on ~= on or was.im ~= im) then local want = on; if was.im ~= im then want = im end
+    local to = c; if want and not to then local far = 700; for _, x in ipairs(All("Pawn")) do if Name(x:GetClass()):find("^CAR_") and ok(x.Vehicle_Hitch) then local d = Dist(x.Vehicle_Hitch:K2_GetComponentLocation(), t.Trailer_Hitch:K2_GetComponentLocation()); if d < far then to, far = x, d end end end end
+    if want == on and was.on == on then return c end
+    U.ToHost("D", Pos(t:K2_GetActorLocation()), want and "1" or "0", want and to and Pos(to:K2_GetActorLocation()) or ""); P("trailer " .. (want and "hitched to " .. (to and Name(to) or "?") or "taken off")) end
+  return c end
+function U.TowTick() -- client, 10 times a second
+  local me = MyHero(); local car = me and ok(me.ImInCar) and me.ImInCar; local mine
+  for _, t in ipairs(All("Vehicle_Demo_TrailerBase_C")) do if t.Role == 1 then
+    local c = U.TowTold(t); local id = t:GetAddress()
+    if c and car and c:GetAddress() == car:GetAddress() and car.VehicleMesh:IsSimulatingPhysics(FName("None")) then mine = id
+      if U.towMine ~= id then U.towMine = id; P("my car pulls " .. Name(t)) end; if t.bReplicateMovement then t.bReplicateMovement = false end; U.TrailerPhysics(t, true)
+    else -- it also gets its physics while I back up to it: the hitch closes the last bit
+      if U.towMine == id then P("my car no longer pulls " .. Name(t)) end
+      if not t.bReplicateMovement then t.bReplicateMovement = true end; U.TrailerPhysics(t, false) end end end
+  U.towMine = mine end
+function U.ParkTrailers() -- server: without a player near there is no ground under them, and they fell through the world for ever
+  local heroes, me = {}, MyHero(); for _, h in ipairs(All("BP_Hero_C")) do if not me or h:GetAddress() ~= me:GetAddress() then heroes[#heroes+1] = h:K2_GetActorLocation() end end
+  local settled = readyAt and sec >= readyAt + 10
+  for _, t in ipairs(All("Vehicle_Demo_TrailerBase_C")) do local id, l = t:GetAddress(), t:K2_GetActorLocation(); local c = U.TowCar(t); if (t.ImHitched == true) ~= (c ~= nil) then t.ImHitched = c ~= nil end
+    local near = false; for _, h in ipairs(heroes) do if math.abs(h.X - l.X) < 8000 and math.abs(h.Y - l.Y) < 8000 then near = true end end
+    if l.Z < -3000 then local to = U.trailerSpot[id] or anchor and { X = anchor.X + 900, Y = anchor.Y - 900, Z = anchor.Z + 60 }
+      if to then U.TrailerPhysics(t, false); if c then t.Trailer_Hitch:Unhitch() end; t:K2_SetActorLocationAndRotation({ X = to.X, Y = to.Y, Z = to.Z + 40 }, { Pitch = 0, Yaw = t:K2_GetActorRotation().Yaw, Roll = 0 }, false, {}, true); P("trailer that fell through the world is back at " .. V(to)) end
+    elseif c then if c.VehicleMesh:IsSimulatingPhysics(FName("None")) then U.TrailerPhysics(t, true) else U.TrailerPhysics(t, false) end; U.trailerSpot[id] = { X = l.X, Y = l.Y, Z = l.Z }
+    elseif settled and near then if not t.VehicleMesh:IsSimulatingPhysics(FName("None")) then if U.Ground(t) ~= false then U.TrailerPhysics(t, true) end elseif math.abs(t:GetVelocity().Z) < 30 then U.trailerSpot[id] = { X = l.X, Y = l.Y, Z = l.Z } end
+    else U.TrailerPhysics(t, false) end end
+end
+if SERVER then LoopAsync(200, function() if not serverTraveling and not U.leaving then ExecuteInGameThread(function() if not serverTraveling and not U.leaving and readyAt then Try("park trailers", U.ParkTrailers) end end) end return false end)
+elseif not HOST then LoopAsync(100, function() if readyAt and not crossing and not U.leaving then ExecuteInGameThread(function() if readyAt and not crossing and not U.leaving and sec > readyAt + 3 then Try("tow", U.TowTick) end end) end return false end) end
+U.towTurn = {}
+function U.HangTrailer(t, c, dt) -- behind a car that somebody else drives: on its hitch, dragged along like a real one, and gently turned to what the server has
+  local id, h, th = t:GetAddress(), c.Vehicle_Hitch:K2_GetComponentLocation(), t.Trailer_Hitch.RelativeLocation
+  local s, r = t.ReplicatedMovement.Rotation, t:K2_GetActorRotation(); local g = U.towTurn[id]
+  if not g or g.car ~= c:GetAddress() then g = { car = c:GetAddress(), yaw = r.Yaw, pitch = r.Pitch, roll = r.Roll }; U.towTurn[id] = g end
+  local L = 220; local a = math.rad(g.yaw)
+  if g.x and Dist(h, { X = g.x, Y = g.y, Z = h.Z }) < 500 then local x, y = g.x - math.cos(a) * L, g.y - math.sin(a) * L; g.yaw = math.deg(math.atan(h.Y - y, h.X - x)) end
+  g.x, g.y = h.X, h.Y
+  local k = 1 - math.exp(-dt / 0.35); g.yaw = g.yaw + Turn(g.yaw, s.Yaw) * k; g.pitch = g.pitch + Turn(g.pitch, s.Pitch) * k; g.roll = g.roll + Turn(g.roll, s.Roll) * k
+  local rot = { Pitch = g.pitch, Yaw = g.yaw, Roll = g.roll }; local up = StaticFindObject("/Script/Engine.Default__KismetMathLibrary"):GetUpVector(rot)
+  local to = { X = h.X - up.X * th.Z, Y = h.Y - up.Y * th.Z, Z = h.Z - up.Z * th.Z }
+  local l = t:K2_GetActorLocation(); if Dist(l, to) > 0.05 or math.abs(Turn(r.Yaw, g.yaw)) + math.abs(Turn(r.Pitch, g.pitch)) > 0.03 then t:K2_SetActorLocationAndRotation(to, rot, false, {}, true) end
+end
+function U.MoveTrailers(dt) -- client: the server's place for a trailer arrives, but the game never applies it, so it would hang where it was made
+  if sec ~= U.trailersAt then U.trailersAt = sec; U.trailers = All("Vehicle_Demo_TrailerBase_C") end
+  for _, c in ipairs(U.trailers) do
+    if ok(c) and c.Role == 1 and not c.bActorIsBeingDestroyed and ok(c.VehicleMesh) and not c.VehicleMesh:IsSimulatingPhysics(FName("None")) then
+      local st = U.towState[c:GetAddress()]; local car = st and st.on and U.TowCar(c); if car then U.HangTrailer(c, car, dt); goto continue end; U.towTurn[c:GetAddress()] = nil
       local m = c.ReplicatedMovement; local to, rot = m.Location, m.Rotation; local at, r = c:K2_GetActorLocation(), c:K2_GetActorRotation()
       local d = Dist(at, to); local turn = function(x, y) return (y - x + 180) % 360 - 180 end
       local dp, dy, dr = turn(r.Pitch, rot.Pitch), turn(r.Yaw, rot.Yaw), turn(r.Roll, rot.Roll)
       if (to.X ~= 0 or to.Y ~= 0) and (d > 1 or math.abs(dp) + math.abs(dy) + math.abs(dr) > 0.5) then
-        local k = d > 600 and 1 or 0.35
+        local k = d > 600 and 1 or 1 - 0.65 ^ (dt / 0.05)
         c:K2_SetActorLocationAndRotation({ X = at.X + (to.X - at.X) * k, Y = at.Y + (to.Y - at.Y) * k, Z = at.Z + (to.Z - at.Z) * k }, { Pitch = r.Pitch + dp * k, Yaw = r.Yaw + dy * k, Roll = r.Roll + dr * k }, false, {}, true)
       end
     end
+    ::continue::
   end
 end
-if not HOST then LoopAsync(50, function() ExecuteInGameThread(function() if readyAt and not crossing and not U.leaving then Try("trailers", U.MoveTrailers) end end) return false end) end
+if not HOST then LoopAsync(4, function() ExecuteInGameThread(function() if not readyAt or crossing or U.leaving then U.trailersAt, U.trailTime = nil, nil return end
+  local w = World(); if not ok(w) then return end; local now = Lib():GetRealTimeSeconds(w); local dt = now - (U.trailTime or now); if dt == 0 and U.trailTime then return end; U.trailTime = now; if dt > 0 then Try("trailers", function() U.MoveTrailers(math.min(dt, 0.2)) end) end end) return false end) end
 function U.OwnHero() -- client, once a second. The player state remembers one hero as "mine" and, with several heroes in the
   -- world, may pick the server's. The N menu then never opens, because it checks that this is the hero being played
   if HOST or U.leaving or crossing then return end
@@ -1610,10 +1791,10 @@ local function Sync() -- once a second, both sides
   if not HOST then Try("lostride", LostRide) end
   Try("capacity", Capacity)
   if HOST then Try("keepcars", KeepCars); Try("restoretrip", RestoreTripCar); Try("tell trip car", U.TellTripCar); Try("spares", U.Spares); Try("shared spawns", U.MakeShared) else Try("own hero", U.OwnHero); Try("local cars", U.ForwardLocalCars) end
-  Try("travelhook", HookTravel); if HOST then Try("keep", Keep); Try("go", Go) else Try("seat", TakeSeat) end
+  U.Later("travelhook", HookTravel); if HOST then Try("keep", Keep); Try("go", Go) else Try("seat", TakeSeat) end
   Try("soft", Soften)
-  HookWorks()
-  if HOST then Bury(); if sec % 5 == 0 then Clock() end else WatchThings(); if sec % (restored and 5 or 2) == 0 then Stats() end end
+  U.Later("hookworks", HookWorks)
+  if HOST then Bury(); if sec % 5 == 0 then Clock() end else U.Later("watch things", WatchThings); if sec % (restored and 5 or 2) == 0 then Stats() end end
 end
 
 -- ---------- test only
@@ -1666,18 +1847,33 @@ end
 -- ---------- host: things and trailers are shared by the engine as well, as soon as they are told to
 local shared, nshared = {}, 0
 local function ShareThings()
-  for _, a in ipairs(All("Actor")) do
-    local id = a:GetAddress()
-    if not shared[id] then
+  local all = U.sharedAllGen ~= U.gen or sec - (U.sharedAllAt or -99) >= 30; if all then U.sharedAllGen, U.sharedAllAt = U.gen, sec end
+  local function One(a, n, id)
+    if shared[id] ~= n then shared[id] = n
       local k = Name(a:GetClass())
-      if (k:find("^_?ITEM_") and not a.IsSelling) or k:find("^_?TRAILER") or k:find("^Trailer") then
-        shared[id] = true; nshared = nshared + 1
-        if not a.bReplicates then a:SetReplicates(true) end; a:SetReplicateMovement(true)
+      if k:find("^_?ITEM_") and a.IsSelling then shared[id] = nil
+      elseif k:find("^_?ITEM_") or k:find("^_?TRAILER") or k:find("^Trailer") then
+        nshared = nshared + 1; if not a.bReplicates then a:SetReplicates(true) end; a:SetReplicateMovement(true)
       end
     end
   end
+  if all then U.Each("share", "Actor", One) else U.Each("share", "__ITEM_Parent_C", One, function() U.Each("share", "Vehicle_Demo_TrailerBase_C", One) end) end
 end
-local function CountThings() local n, by = 0, {}; for _, a in ipairs(All("Actor")) do local k = Name(a:GetClass()); if k:find("^_?ITEM_") or k:lower():find("^_?trailer") then n = n + 1; local w = "r" .. a.Role; by[w] = (by[w] or 0) + 1 end end; local s = "things " .. n; for w, c in pairs(by) do s = s .. " " .. w .. "=" .. c end; return s end
+U.asleep = {} -- things put to rest: address -> name
+function U.Rest() -- server: wheels, engines and steering wheels run a script of their own every frame, and hundreds of them all over the world took 37 ms of each.
+  -- One with nobody within 50 m rests, and goes on as soon as somebody comes near. A few hundred per frame
+  local at, off, on = {}, 0, 0; local me = MyHero(); for _, h in ipairs(All("BP_Hero_C")) do if not me or h:GetAddress() ~= me:GetAddress() then at[#at+1] = h:K2_GetActorLocation() end end
+  for _, d in pairs(driving) do if ok(d.car) then at[#at+1] = d.car:K2_GetActorLocation() end end
+  U.Each("rest", "__ITEM_Parent_C", function(a, n, id) local p, near, rests = a:K2_GetActorLocation(), false, U.asleep[id]
+    if rests and rests ~= n then rests, U.asleep[id] = nil, nil end
+    for _, h in ipairs(at) do if math.abs(h.X - p.X) < 5000 and math.abs(h.Y - p.Y) < 5000 then near = true; break end end
+    if near and rests then U.asleep[id] = nil; a:SetActorTickEnabled(true); on = on + 1
+    elseif not near and not rests and a:IsActorTickEnabled() and Name(a:GetClass()):find("^_?ITEM_") then U.asleep[id] = n; a:SetActorTickEnabled(false); off = off + 1 end
+  end, function() if off + on > 0 then P(string.format("things: %d put to rest, %d awake again", off, on)) end end)
+end
+local function CountThings() local n, by = 0, {}
+  local function One(a) local k = Name(a:GetClass()); if k:find("^_?ITEM_") or k:lower():find("^_?trailer") then n = n + 1; local w = "r" .. a.Role; by[w] = (by[w] or 0) + 1 end end
+  U.Each("count", "__ITEM_Parent_C", One, function() U.Each("count", "Vehicle_Demo_TrailerBase_C", One, function() local s = "things " .. n; for w, c in pairs(by) do s = s .. " " .. w .. "=" .. c end; P(s) end) end) end
 
 -- ---------- a new map: forget everything about the old one
 local function Reset()
@@ -1689,7 +1885,7 @@ local function Reset()
     records = {}; if trip.record then records["trip"] = trip.record end
   else records = {} end
   parkedVehicles, U.goodSpot, U.groundTry, U.ghostCars, seen = {}, {}, {}, {}, {}
-  mine, U.mineGen, riding = nil, nil, nil
+  mine, U.mineGen, riding = nil, nil, nil; U.jobs, U.queued, U.feet, U.gait, U.trustSaid, U.glide, U.fitAt, U.steady, U.steadyN, U.stilled, U.asleep, U.towState, U.towTurn, U.trailerSpot, U.towMine = {}, {}, {}, {}, nil, {}, {}, nil, 0, {}, {}, {}, {}, {}, nil
   U.localCars, U.sharedRecs, U.sharedBy = {}, {}, {}
   U.carPos, U.carOf, U.keyOf, U.lastCar, U.localItems, U.menuAt, U.bare, U.wantCar, U.wheels, U.wheelRest, U.pass = {}, {}, {}, {}, {}, nil, {}, {}, {}, {}, {}
   U.spareRecs, U.spareMade, U.spareSaid, U.spareNext, U.spareWait, U.spareSpotSaid = {}, 0, nil, nil, nil, nil
@@ -1712,7 +1908,7 @@ local function NewWorld(world, gs)
   Reset()
 end
 -- ---------- once a second
-P("loaded as " .. ROLE .. " (UTSNet travel fix build 17)")
+P("loaded as " .. ROLE .. " (UTSNet travel fix build 19)")
 P(U.gameTimers and "timers: on the game thread" or "WARNING: this UE4SS is too old for game-thread timers (needs 4.0.0); expect a memory leak and random exits")
 -- the save remembers "I sit in that car": with several players everybody would sit in it
 local CARFIELD, freedFor = "InCar_52_14A9127B4BCE4F363B912EB78A06B85D", nil
@@ -1749,8 +1945,13 @@ LoopAsync(1000, function() ExecuteInGameThread(function() Try("tick", function()
   if not HOST and gs.Role == 3 then Again("alone"); return end
   U.aloneAt = nil
   -- parts and things only show what the host says, also while the world still loads: they would fall through it
-  if not HOST then Try("things", function()
-    for _, x in ipairs(All("Actor")) do if x.Role == 1 and not fitted[Name(x)] then local k = Name(x:GetClass()); if k:find("^_?ITEM_") then local r0 = x.RootComponent; if ok(r0) and r0.SetSimulatePhysics then pcall(function() r0:SetSimulatePhysics(false) end); pcall(function() r0:SetCollisionEnabled(0) end) end end end end
+  if not HOST then U.Later("things", function() local round, n0, none = sec, 0, FName("None")
+    U.Each("things", "__ITEM_Parent_C", function(x, n) n0 = n0 + 1
+      if x.Role ~= 1 or fitted[n] then U.stilled[n] = nil return end
+      local r0 = x.RootComponent; if not ok(r0) or not r0.SetSimulatePhysics then return end
+      if U.stilled[n] and (n0 + round) % 5 ~= 0 and not r0:IsSimulatingPhysics(none) then return end
+      if not Name(x:GetClass()):find("^_?ITEM_") then return end
+      U.stilled[n] = true; pcall(function() r0:SetSimulatePhysics(false) end); pcall(function() r0:SetCollisionEnabled(0) end) end)
   end) end
   local g = MyHero(); if HOST and g and not readyAt then g:SetActorEnableCollision(false); g.CharacterMovement:SetMovementMode(0, 0) end
   if not readyAt then
@@ -1802,21 +2003,23 @@ LoopAsync(1000, function() ExecuteInGameThread(function() Try("tick", function()
     if anchor then elseif best then local l = best:K2_GetActorLocation(); anchor = { X = l.X, Y = l.Y, Z = l.Z }; P("anchor at the car " .. V(anchor)) else return end
   end
   Try("sync", Sync)
-  if sec % 2 == 0 then if HOST then Try("parts", TellParts) else Try("fitparts", FitParts) end end
-  if HOST then Try("drivers", Drivers); Try("place", PlaceNew); if sec % 3 == 0 then local c = os.clock(); Try("share", ShareThings); if sec % 12 == 0 then P(string.format("share took %.0f ms, %d", (os.clock() - c) * 1000, nshared)) end end
+  if sec % 2 == 0 then if HOST then U.Later("parts", TellParts) else U.Later("fitparts", FitParts) end end
+  if HOST then Try("drivers", Drivers); Try("place", PlaceNew); if sec % 3 == 0 then U.Later("share", ShareThings); if SERVER then U.Later("rest", U.Rest) end end
     Try("ghost", function() local me = MyHero(); if me then me:SetActorHiddenInGame(true); me:SetActorEnableCollision(false); me.CharacterMovement:SetMovementMode(0, 0)
       -- the game builds the world around this hero, so the ghost stays with the players
       local at = anchor; for _, h in ipairs(All("BP_Hero_C")) do if h:GetAddress() ~= me:GetAddress() and placed[Name(h)] then local l = h:K2_GetActorLocation(); if l.Z > -3000 and l.X ~= 0 then at = l end break end end
       if at then me:K2_SetActorLocation({ X = at.X, Y = at.Y, Z = at.Z + 60 }, false, {}, true) end; local ps = me.PlayerState; ps.StatHealth = 100; ps.StatHungry = 100; ps.StatThirst = 100; ps.StatSleep = 100 end end) else Try("tell", TellLook) end
   for _, h in ipairs(All("BP_Hero_C")) do Try("legs", Legs, h) end
-  if not HOST then Try("seats", Seats); Try("dress", Dress) end; Try("cars", Cars)
-  if sec % 3 == 0 then local c = {}; for _, p in ipairs(All("Pawn")) do local k = Name(p:GetClass()); if k:find("^CAR_") then c[#c+1] = Name(p) .. " r" .. p.Role .. " " .. V(p:K2_GetActorLocation()) .. string.format(" v%.0f e%s", math.sqrt(p:GetVelocity().X^2 + p:GetVelocity().Y^2), tostring(p.EngineRunning)) end end; P("cars " .. table.concat(c, ", ")); if sec % 15 == 0 then P(CountThings()) end end -- counting every actor is slow with many players
-  if sec % 4 == 0 then
+  if not HOST then U.Later("seats", Seats); U.Later("dress", Dress) end; U.Later("cars", Cars)
+  if sec % 3 == 0 then U.Later("say cars", function() local c = {}; for _, p in ipairs(All("Pawn")) do local k = Name(p:GetClass()); if k:find("^CAR_") then c[#c+1] = Name(p) .. " r" .. p.Role .. " " .. V(p:K2_GetActorLocation()) .. string.format(" v%.0f e%s", math.sqrt(p:GetVelocity().X^2 + p:GetVelocity().Y^2), tostring(p.EngineRunning)) end end; P("cars " .. table.concat(c, ", ")) end); if sec % 15 == 0 then U.Later("count", CountThings) end end
+  if sec % 4 == 0 then U.Later("say players", function()
     local t = {}; for _, h in ipairs(All("BP_Hero_C")) do local v = h:GetVelocity(); local ps = h.PlayerState
       t[#t+1] = (ok(ps) and ps.PlayerNamePrivate:ToString():match("^[^|]*") or Name(h)) .. (mine and mine:IsValid() and h:GetAddress() == mine:GetAddress() and "*" or "") .. " r" .. h.Role .. " " .. V(h:K2_GetActorLocation()) .. string.format(" v%.0f", math.sqrt(v.X^2 + v.Y^2)) .. (ok(h.ImInCar) and " in " .. Name(h.ImInCar) or "") end
     P("players=" .. #gs.PlayerArray .. " " .. table.concat(t, " | "))
-  end
+  end) end
 end) end) return false end)
+LoopAsync(5, function() if U.jobs[1] then ExecuteInGameThread(function() if crossing or U.leaving or serverTraveling then U.jobs, U.queued = {}, {} return end
+  local w = World(); if not ok(w) or not U.jobs[1] then return end; local now = Lib():GetRealTimeSeconds(w); if now == U.jobsAt then return end; U.jobsAt = now; U.NextJobs() end) end return false end)
 if TEST then LoopAsync(50, function() ExecuteInGameThread(function() if U.leaving or crossing then return end Try("walk", function()
   if E("NAME") == "join2" and readyAt and sec > readyAt + 18 then
     local h = MyHero(); local c = h and h.ImInCar
