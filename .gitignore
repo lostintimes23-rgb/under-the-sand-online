@@ -4,6 +4,8 @@ share/
 # game and mod files never belong here
 *.pak
 *.sav
+# but this one: the empty new world that the launcher starts a hosted server with
+!launcher/newworld.sav
 # a server's private files
 accounts.json*
 bans.json*

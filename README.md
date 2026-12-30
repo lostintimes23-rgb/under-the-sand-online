@@ -24,6 +24,21 @@ That is all. The launcher downloads the mods the server uses (about 55 MB the fi
 
 **Windows says "Windows protected your PC"?** The launcher is not signed, so Windows does not know it. Click **More info**, then **Run anyway**. If you would rather not trust a download, the full source is here and you can [build it yourself](#build-it-yourself). That only goes for this blue window. If your antivirus says it found a virus or a trojan, do not switch it off or click past it: leave the file alone and [tell us](https://github.com/lostintimes23-rgb/under-the-sand-online/issues).
 
+## Host your own server
+
+1. Open the launcher and press **Host a server**.
+2. Pick a name, a world (brand-new, or a copy of one of your saves) and, if you like, a password.
+3. Press **Start server** and send your friends the code. They press **Add server** and type it in.
+4. To play yourself, pick your server in the list and press **Play**.
+
+![The window for hosting a server](docs/images/host.png)
+
+- You need no router settings and no account. The code stays the same every time you start.
+- The server runs as long as your launcher is open, and needs about 3 GB of free memory next to your own game.
+- You can kick and ban players in the same window. A world you replace is kept in the folder `old worlds`.
+- The main server has to be on, because it knows which code belongs to which server. Until your own connection is ready (often a few minutes after the start), your friends' traffic also passes through it.
+- The first time, the launcher downloads Cloudflare's tunnel program (53 MB) from Cloudflare's own release page.
+
 ## Keys
 
 | Key | What it does |
@@ -54,7 +69,7 @@ Your money and health are saved on the server under your account. New players st
 ## Known problems
 
 - The game itself sometimes crashes while it starts (about 2 in 100 starts, also without mods). The launcher starts it again by itself.
-- Not properly tested yet: trailers in tunnels, four people in the Huntress, very long sessions, many players over the internet.
+- Not properly tested yet: trailers in tunnels, four people in the Huntress, very long sessions, many players over the internet, hosting for players on other internet connections.
 - If the server is off, the launcher shows it as `offline`. It runs on a home PC, so it is not always on.
 
 ## Something doesn't work?
@@ -65,7 +80,9 @@ Your money and health are saved on the server under your account. New players st
 | Your game has a different version than this server | Update the game in Steam. If it is up to date, the server still has to be updated |
 | Somebody else already plays as ... | Pick another name |
 | The server is not ready yet | Wait a minute and press Play again |
-| You have been removed from this server | Ask the server owner |
+| This server does not let you in | The password is wrong, or its owner removed you: ask the owner |
+| The server ... is off right now | Its owner has to start it. Check the code too |
+| This server has another version of the online mod | Its owner has to stop it and start it again |
 
 Otherwise [report it](https://github.com/lostintimes23-rgb/under-the-sand-online/issues/new/choose) and add the two log files from `%LOCALAPPDATA%\UnderTheSandOnline`: `launcher.log` and `game.log`. **Do not share `settings.json`**, your account code is in it.
 
@@ -75,7 +92,8 @@ Otherwise [report it](https://github.com/lostintimes23-rgb/under-the-sand-online
 
 - The server gets your name, a number made from your account code, and what you do in the game. Your internet address is used to connect and to keep banned players out. The server doesn't write it to a file. The connection runs through Cloudflare.
 - The names of players who are online can be seen by anybody with the launcher.
-- The launcher updates its online mod from the server built into it. Servers you add by hand can not send it program code, but they can send mod files (`.pak`), so only add servers you trust.
+- The launcher updates its online mod from the server built into it. Servers of other players can not send it program code, and only hand out mods that are on the main server's list.
+- If you host, friends see your server's name. They connect through Cloudflare or the main server, not straight to your internet address.
 
 ## Build it yourself
 
@@ -93,7 +111,7 @@ What each file does is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 
 ## Credits
 
-- **UNDER the SAND** and everything in it belongs to its developer. No game files are in this repository.
+- **UNDER the SAND** and everything in it belongs to its developer. No game files are in this repository, except one empty world save (`launcher/newworld.sav`).
 - **[UE4SS](https://github.com/UE4SS-RE/RE-UE4SS)** runs the mod. It is included under the MIT License, see [UE4SS-LICENSE.txt](UE4SS-LICENSE.txt).
 - **[UTS-Coop](https://github.com/mikhailmironenko84-dotcom/UTS-Coop)** by n1shtyak69, the two-player co-op mod, was a useful reference.
 - **The mods on the server** belong to their makers: Baron's Under the Tweaks and Fixes, UTTAF Vehicle Book, Road Rituals, Camper Mini, Sierra 98, Wagon, and Kangaroo's patches. UMR (Universal Music Radio) is there too. None of them are in this repository; the launcher gets them from the server.

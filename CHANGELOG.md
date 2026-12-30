@@ -1,5 +1,16 @@
 # Changes
 
+## v0.20.0 (2026-12-30): host your own server
+
+- New button **Host a server**: your PC runs the world, friends join with a short code. No router settings, no sign-up
+- Start with a brand-new world or a copy of one of your own saves (the save itself is never changed)
+- Password, player limit, kick and ban in the same window. The server starts again by itself after a crash
+- **Add server** takes a code or an address
+- Servers of other players can only hand out mods that are on the main server's list, and never program code
+- After a lost connection the launcher tries again more slowly
+
+Not tested yet: hosting with real players on other internet connections.
+
 ## v0.19.0 (2026-12-30): smoother play and trailers
 
 - Walking, sprinting and crouching feel like the single player game: no more being pulled back

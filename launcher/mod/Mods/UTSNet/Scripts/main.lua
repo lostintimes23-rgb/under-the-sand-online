@@ -1229,6 +1229,7 @@ local function Keep() -- host: the world goes into its save file, and a small no
   local dir = E("HANDS"); local names = {}
   for _, h in ipairs(All("BP_Hero_C")) do local ps = h.PlayerState; if ok(ps) and placed[Name(h)] then names[#names+1] = '"' .. (ps.PlayerNamePrivate:ToString():match("^[^|]*") or ""):gsub('[%c"\\]', "") .. '"' end end
   local sc = All("BP_SaveController_C")[1]
+  if dir and savedOnce == U.gen and Exists(dir .. "/save.txt") then os.remove(dir .. "/save.txt"); lastSave = -999 end -- the owner stops his server: save now
   if sc and not serverTraveling and sec > readyAt + 4 and (savedOnce ~= U.gen or sec - lastSave > 180) and sec - moving > 20 then savedOnce = U.gen; lastSave = sec; local c = os.clock(); sc:SavingGame(); P(string.format("world saved in %.0f ms", (os.clock() - c) * 1000)) end
   if dir and sec % 3 == 0 then local s = Sky(); Note(dir .. "/status.json", string.format('{"ready":%s,"players":[%s],"hour":%d,"at":%d}', tostring(not serverTraveling and savedOnce == U.gen), table.concat(names, ","), s and s.CurrentHour or 0, os.time())) end
 end
@@ -1908,7 +1909,7 @@ local function NewWorld(world, gs)
   Reset()
 end
 -- ---------- once a second
-P("loaded as " .. ROLE .. " (UTSNet travel fix build 19)")
+P("loaded as " .. ROLE .. " (UTSNet travel fix build 20)")
 P(U.gameTimers and "timers: on the game thread" or "WARNING: this UE4SS is too old for game-thread timers (needs 4.0.0); expect a memory leak and random exits")
 -- the save remembers "I sit in that car": with several players everybody would sit in it
 local CARFIELD, freedFor = "InCar_52_14A9127B4BCE4F363B912EB78A06B85D", nil
