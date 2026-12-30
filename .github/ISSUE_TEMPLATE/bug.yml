@@ -1,0 +1,25 @@
+name: Something doesn't work
+description: Crashes, join problems, things that look wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: "What happened?"
+      description: "What did you do, and what did you see? A picture helps."
+    validations: { required: true }
+  - type: input
+    id: when
+    attributes:
+      label: "When?"
+      description: "Date, time and your time zone, so we can find it in the server log."
+    validations: { required: true }
+  - type: input
+    id: says
+    attributes:
+      label: "What does the launcher say at the bottom?"
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Logs"
+      description: "Drag in launcher.log and game.log from %LOCALAPPDATA%\\UnderTheSandOnline. Do NOT add settings.json, your account code is in it."

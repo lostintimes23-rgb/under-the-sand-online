@@ -1,0 +1,19 @@
+name: I made one of the mods
+description: Credit, permission, or taking your mod off the server
+labels: [mod-maker]
+body:
+  - type: input
+    id: mod
+    attributes:
+      label: "Which mod?"
+    validations: { required: true }
+  - type: dropdown
+    id: want
+    attributes:
+      label: What would you like?
+      options: ["It's fine to hand it out", "Send players to my download page instead", "Take it off the server", "Change the credit"]
+    validations: { required: true }
+  - type: textarea
+    id: more
+    attributes:
+      label: "Link to your page, or anything else"

@@ -1,0 +1,6 @@
+* text=auto
+*.bat text eol=crlf
+*.dll binary
+*.png binary
+launcher/mod/Mods/UTSNet/Scripts/main.lua -text
+launcher/mod/UE4SS-settings.ini -text

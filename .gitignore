@@ -1,0 +1,12 @@
+# built files
+share/
+*.exe
+# game and mod files never belong here
+*.pak
+*.sav
+# a server's private files
+accounts.json*
+bans.json*
+players/
+status.json
+*.log
