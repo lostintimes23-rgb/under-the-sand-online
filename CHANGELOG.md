@@ -1,5 +1,21 @@
 # Changes
 
+## Mod build 21 (2026-12-30): what one player does, everybody sees
+
+No new launcher needed, it fetches this update by itself. If you host a server, stop it and start it again.
+
+- Shops work for joining players: goods are for sale, and what one buys is gone for all
+- Shared between everybody: repairs, fuel, oil, water, paint, hood, trunk, caps, sun visor, ceiling lamp, containers
+- Driving uses up fuel on the server too
+- Tires on loose wheels, air filters and cassettes stay where you put them
+- A half-empty can stays half-empty when you put it down
+- Money on the ground can only be taken once, and when two players grab the same thing, one gets it
+- The bin, drinks from machines, digging, sitting and lying in a bed show for the others
+- Standing on a mound of sand no longer puts you in the middle of the map for the server
+- Who joins later sees all of this as it is
+
+Tested with several copies of the game on one PC, not yet with players in different homes. Not confirmed for other players yet: hats, window tint, the wall stand, burning flares, the cat, the record player and the TV. Sleeping rests you but does not skip the night.
+
 ## v0.20.0 (2026-12-30): host your own server
 
 - New button **Host a server**: your PC runs the world, friends join with a short code. No router settings, no sign-up

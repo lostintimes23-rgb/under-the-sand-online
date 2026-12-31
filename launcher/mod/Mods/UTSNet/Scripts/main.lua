@@ -86,7 +86,7 @@ local hooked = {} -- the game may throw a class away with its map and load it ag
 local function Fresh(path) local f = StaticFindObject(path); if not ok(f) then return false end local a = f:GetAddress(); if hooked[path] == a then return false end hooked[path] = a; return true end
 local function HookGetHero()
   if not Fresh(CASTS .. "GetHero") then return end
-  RegisterHook(CASTS .. "GetHero", function(_, _, out) if not U.leaving and U.mineGen == U.gen and ok(mine) then out:set(mine) end end)
+  RegisterHook(CASTS .. "GetHero", function(_, _, out) if not U.leaving and U.mineGen == U.gen and ok(mine) then out:set(U.other and ok(U.other) and U.other or mine) end end)
   P("own hero hook on")
 end
 
@@ -301,6 +301,23 @@ function U.SitDown(body, car, seat) -- a driver keeps the game's pose
   local function at(n) return l[n] + (o[n] + f[n] * q[1] + r[n] * y + u[n] * q[2]) - (h[n] + a[n] * px + c[n] * py + d[n] * pz) end
   body:K2_SetActorLocation({ X = at("X"), Y = at("Y"), Z = at("Z") }, false, {}, true)
 end
+function U.OnChair(body, v) -- v: where the seat is and which way it looks
+  local x, y, z, yaw, lies = v:match("^(%-?%d+),(%-?%d+),(%-?%d+),(%-?%d+),([01])$"); if not x then return end; yaw = math.rad(tonumber(yaw)); local b = body.skBase
+  b:SetMasterPoseComponent(nil, true); b.VisibilityBasedAnimTickOption = 0; if b:IsBoneHiddenByName(FName("head")) then b:UnHideBoneByName(FName("head")) end
+  if lies == "1" then local sleep = U.Asset("/Game/ANIM_Char_Sleep1.ANIM_Char_Sleep1"); if not sleep then return end -- where the game shows its own sleeper
+    b:PlayAnimation(sleep, true); body:K2_DetachFromActor(1, 1, 1); U.onLegs[Name(body)] = nil
+    body:K2_SetActorLocationAndRotation({ X = tonumber(x), Y = tonumber(y), Z = tonumber(z) }, { Pitch = 0, Yaw = math.deg(yaw), Roll = -90 }, false, {}, true)
+    for _, p in ipairs(PARTS) do local k = body[p]; if ok(k) and p ~= "skBase" then k:SetMasterPoseComponent(b, true) end end return end
+  local pose = U.Asset("/Game/1111AS_Sit_To_Stand_Anim_retarget.1111AS_Sit_To_Stand_Anim_retarget"); if not pose then return end -- its first moment: somebody who sits
+  b:PlayAnimation(pose, false); b:SetPosition(0.0, false); b:SetPlayRate(0.0)
+  body:K2_DetachFromActor(1, 1, 1); U.onLegs[Name(body)] = nil; body:K2_SetActorRotation({ Pitch = 0, Yaw = math.deg(yaw) - 90 + (U.chairTurn or 0), Roll = 0 }, true)
+  local l, h, a, c, d = body:K2_GetActorLocation(), b:K2_GetComponentLocation(), b:GetForwardVector(), b:GetRightVector(), b:GetUpVector()
+  local t = { X = tonumber(x), Y = tonumber(y), Z = tonumber(z) + 10 }
+  local function at(n) return l[n] + t[n] - (h[n] + a[n] * -0.1 + c[n] * -40.2 + d[n] * 51.6) end
+  body:K2_SetActorLocation({ X = at("X"), Y = at("Y"), Z = at("Z") }, false, {}, true)
+  for _, p in ipairs(PARTS) do local k = body[p]; if ok(k) and p ~= "skBase" then k:SetMasterPoseComponent(b, true) end end
+end
+function U.Restand(h, body) remaster[Name(body)] = true; U.onLegs[Name(body)] = nil end
 function U.Wear(body, master) -- every piece of the character follows one skeleton; the engine does this itself, each frame
   local clothed = ok(body.skCostume.SkeletalMesh)
   for _, p in ipairs(PARTS) do local c = body[p]
@@ -363,7 +380,7 @@ local function Dress()
         body:ApplyGender(tonumber(g)); body:ApplyHead(tonumber(head)); body:ApplyHairs(tonumber(hair)); body:ApplyEyebrows(tonumber(brows)); body:ApplyBeard(tonumber(beard)); body:SetCostume(FName(costume))
         P("dressed " .. who .. " costume=" .. body.MyCostume:ToString() .. " costumeMesh=" .. (ok(body.skCostume.SkeletalMesh) and Name(body.skCostume.SkeletalMesh) or "none"))
       end
-      if dressed[Name(h)] and ok(body) and not seated[Name(h)] then Try("bones", Bones, h, body) end
+      if dressed[Name(h)] and ok(body) and not seated[Name(h)] and not U.sitDone[Name(h)] then Try("bones", Bones, h, body) end
     end
   end
 end
@@ -487,11 +504,11 @@ local function TellParts() -- host
   U.TellCars(); Try("tell wheels", U.TellWheels)
   U.Each("parts", "Pawn", function(car, k)
     if not Name(car:GetClass()):find("^CAR_") then return end
-    local l = {}; for _, i in ipairs(U.Attached(car)) do local s = Socket(i); if s then
-      local v = {}; for n, what in ipairs(VALUES) do local o = {}; i:GetParameterCurrent(what, o, {}, {}, {}); v[n] = string.format("%.1f", o.Value or 0) end
+    local l, what = {}, {}; for _, i in ipairs(U.Attached(car)) do local s = Socket(i); if s then what[#what+1] = s .. "=" .. Name(i:GetClass())
+      local v = {}; for n, k2 in ipairs(VALUES) do local o = {}; i:GetParameterCurrent(k2, o, {}, {}, {}); v[n] = string.format("%.1f", o.Value or 0) end
       l[#l+1] = s .. "=" .. Name(i:GetClass()) .. "=" .. table.concat(v, "=") end end
     if #l == 0 then return end
-    table.sort(l); local tank = CarTank(car); local text = table.concat(l, ";")
+    table.sort(l); table.sort(what); local tank = CarTank(car); local text = table.concat(what, ";")
     for _, pc in ipairs(All("PlayerController")) do if not pc:IsLocalPlayerController() then local id = Name(pc) .. k
       if sentTo[id] ~= text then sentTo[id] = text
         for n = 1, #l, 6 do pc:ClientMessage("~P|" .. k .. "|" .. (tank and tank.Fuel or -1) .. "|" .. (n == 1 and 1 or 0) .. "|" .. table.concat(l, ";", n, math.min(n + 5, #l)), FName("UTN"), 0.0) end
@@ -536,7 +553,7 @@ local function FitParts() -- joiner: put the shared parts where the host has the
           local at, best, far = car.VehicleMesh:GetSocketLocation(FName(s)), nil, 400
           for _, id in ipairs(loose[p.class] or {}) do if not fitted[alive[id]] then local i = Thing(id); if i then local d = Dist(i:K2_GetActorLocation(), at); if d < far then best, far = i, d end end end end
           if best then fitted[Name(best)] = true; p.itemAddr = best:GetAddress(); p.itemName = Name(best); st.done = st.done + 1
-            U.fitAt[addr] = sec; pcall(function() best.RootComponent:SetCollisionEnabled(3) end); Try("fit", function() best:AttachItem(car, car.VehicleMesh, FName(s)) end)
+            U.fitAt[addr] = sec; pcall(function() best.RootComponent:SetCollisionEnabled(3) end); U.Quiet("fit", function() best:AttachItem(car, car.VehicleMesh, FName(s)) end)
             local n = 0; for x in p.v:gmatch("[^=]+") do n = n + 1; local what = VALUES[n]; Try("value", function() best:SetParameterCurrent(what, tonumber(x), false, 0) end) end
           else st.missing[#st.missing+1] = s end
           if U.Over() then return true end -- the rest of this car in the next frame
@@ -559,7 +576,7 @@ local function ToHost(...)
   local pc = MyPC(); if pc then pc:ServerCamera(FName("~" .. table.concat(words, "|"))) end
 end
 function ToAll(text, except) for _, pc in ipairs(All("PlayerController")) do if not pc:IsLocalPlayerController() and not (except and Name(pc) == except) then pc:ClientMessage("~" .. text, FName("UTN"), 0.0) end end end -- ToAll is declared at the top
-U.ASKS = { A = 2, B = 1, D = 3, E = 2, F = 0, G = 2, H = 2, J = 1, L = 0, N = 4, Q = 1, S = 2, V = 6, W = 3, X = 0, Y = 0, Z = 0 } -- message -> words it needs
+U.ASKS = { A = 2, B = 1, D = 3, E = 2, F = 0, G = 2, H = 2, I = 2, J = 1, L = 0, N = 4, Q = 1, S = 2, V = 6, W = 3, X = 0, Y = 0, Z = 0 } -- message -> words it needs
 U.budget = {}
 function U.Refuse(from, why) -- one line per player and reason, never one per message
   U.refused = U.refused or {}; local k = (ok(from) and Name(from) or "?") .. " " .. why
@@ -588,7 +605,7 @@ else RegisterHook("/Script/Engine.PlayerController:ClientMessage", function(_, s
 function U.askParts() ToHost("Z"); P("asked the server for the parts of all cars") end
 function H.Z(w, from) -- joiner: where the host's cars stand
   if HOST then -- a joiner has no parts list (what was sent while its world still loaded is lost): send it again
-    if ok(from) then local who = Name(from); for id in pairs(sentTo) do if id:sub(1, #who) == who then sentTo[id] = nil end end end
+    if ok(from) then local who = Name(from); for id in pairs(sentTo) do if id:sub(1, #who) == who then sentTo[id] = nil end end; U.toldTo[who] = nil end
     return
   end
   if w[1] == "1" then U.carPos = {} end
@@ -616,31 +633,35 @@ end
 -- ---------- things in the hands. Whoever takes a thing gets it for himself (the engine tears it off), when he lets go the host makes it anew for all
 local mineItem, lastPos, waiting = {}, {}, {}
 U.lastCar, U.localItems = {}, {}
-local function Values(i) local v = {}; for n, what in ipairs(VALUES) do local o = {}; i:GetParameterCurrent(what, o, {}, {}, {}); v[n] = string.format("%.0f", o.Value or 0) end return table.concat(v, ",") end
+local function Values(i) return U.ParamText(i) end
+function U.Hangers(i) local t = {}; for _, x in ipairs(U.Attached(i)) do local s = Socket(x); if s then t[#t+1] = { x, s } end end return t end -- a tire on a wheel, a filter on an engine
 local function Held()
   local h, t = MyHero(), {}; if not h then return t end
   local a = h.ItemsInHand; for n = 1, #a do local i = a[n]; if i and ok(i) then t[Name(i)] = i end end
   local g = h.PhysicsHandleGrab; g = ok(g) and g.GrabbedComponent; if ok(g) then local o = g:GetOwner(); if ok(o) and Name(o:GetClass()):find("^_?ITEM_") then t[Name(o)] = o end end
   return t
 end
-local function Where(i) local car, s = i:GetAttachParentActor(), Socket(i); if s and ok(car) and Name(car:GetClass()):find("^CAR_") then return "@" .. Name(car:GetClass()) .. ":" .. s end return Pos(i:K2_GetActorLocation()) end
+local function Where(i) local car, s = i:GetAttachParentActor(), Socket(i); if s and ok(car) and Name(car:GetClass()):find("^CAR_") then return "@" .. Name(car:GetClass()) .. ":" .. s end; if s and ok(car) and Name(car:GetClass()):find("^_?ITEM_") then return "&" .. Name(car:GetClass()) .. ":" .. s end return Pos(i:K2_GetActorLocation()) end
+function U.HangText(i) local t = {}; for _, x in ipairs(U.Hangers(i)) do t[#t+1] = x[2] .. ">" .. U.PathOf(x[1]:GetClass()) .. ">" .. U.ParamText(x[1]) end return table.concat(t, ";") end
+function U.ShowHeld(i) local h = MyHero(); local a = h and h.ItemsInHand; local now = a and a[(h.ItemInHandIndex or 0) + 1]; if now and ok(now) and now:GetAddress() == i:GetAddress() and i.bHidden then i:SetActorHiddenInGame(false) end end -- the server hid it for the others
+function U.mineItem() return mineItem end
 local function Hands() -- joiner, a few times a second
   local held = Held()
   for id, i in pairs(held) do
     if not mineItem[id] then
-      mineItem[id] = { item = i, still = 0 }
+      mineItem[id] = { item = i, still = 0 }; if i.bTearOff then U.Lost(Name(i:GetClass()), lastPos[id] or "") end -- in the same moment as somebody else, who was first
       if i.Role == 1 then ToHost("H", Name(i:GetClass()), lastPos[id] or Pos(i:K2_GetActorLocation()), U.lastCar[id] or ""); P("took " .. Name(i:GetClass()) .. " " .. tostring(lastPos[id])) end
     end
   end
   for id, m in pairs(mineItem) do
-    if not ok(m.item) then mineItem[id] = nil
-    elseif held[id] then m.still = 0
+    if not ok(m.item) or m.item.bActorIsBeingDestroyed then mineItem[id] = nil -- eaten, sold, thrown away
+    elseif held[id] then m.still = 0; if m.item.Role == 3 and not m.shown then m.shown = true; U.ShowHeld(m.item) end
     elseif m.item.Role == 3 then -- let go
       local at = Where(m.item); m.still = (at == m.at) and m.still + 1 or 0; m.at = at
       if m.still >= 2 then
         local on = m.item:GetAttachParentActor()
-        ToHost("N", m.item:GetClass():GetFullName():match("%s(.+)$"), at, string.format("%.0f", m.item:K2_GetActorRotation().Yaw), Values(m.item), ok(on) and Pos(on:K2_GetActorLocation()) or ""); P("let go " .. Name(m.item:GetClass()) .. " " .. at)
-        if at:sub(1, 1) == "@" then pcall(function() m.item:DetachItemFrom() end) end
+        ToHost("N", m.item:GetClass():GetFullName():match("%s(.+)$"), at, string.format("%.0f", m.item:K2_GetActorRotation().Yaw), Values(m.item), ok(on) and Pos(on:K2_GetActorLocation()) or "", U.HangText(m.item)); P("let go " .. Name(m.item:GetClass()) .. " " .. at)
+        for _, x in ipairs(U.Hangers(m.item)) do x[1]:K2_DestroyActor() end; if at:find("^[@&]") then U.Quiet("off", function() m.item:DetachItemFrom() end) end
         m.item:K2_DestroyActor(); mineItem[id] = nil
       end
     end
@@ -661,22 +682,27 @@ local function WatchThings() -- joiner, once a second: remember where things lie
         P("my mod spawned " .. Name(i:GetClass()) .. "; sent to the server to make it shared"); i:K2_DestroyActor(); return
       end
     end
+    local on = i.bTearOff and i:GetAttachParentActor(); if on and ok(on) and mineItem[Name(on)] then return end -- hangs on a thing of mine
     if i.bTearOff and not mineItem[id] and not held[id] then i:K2_DestroyActor(); P("gone " .. id)
-    elseif i.Role == 1 and not mineItem[id] and not held[id] then lastPos[id] = Where(i); local on = i:GetAttachParentActor(); U.lastCar[id] = ok(on) and Pos(on:K2_GetActorLocation()) or nil end
+    elseif i.Role == 1 and not mineItem[id] and not held[id] then local up = i:GetAttachParentActor() -- the engine shows a tire on its wheel, but the wheel itself does not know about it
+      if ok(up) and not Socket(i) and Name(up:GetClass()):find("^_?ITEM_") then local n = Name(i:GetClass()); local s = n:find("Airfilter") and "socAirfilter" or n:find("WheelTire") and not ok(up:GetAttachParentActor()) and "socTire"
+        if s and U.nested[id] ~= Name(up) then U.nested[id] = Name(up); U.Quiet("nested", function() i:AttachItem(up, up.RootComponent, FName(s)) end) end end
+      lastPos[id] = Where(i); local on = i:GetAttachParentActor(); U.lastCar[id] = ok(on) and Pos(on:K2_GetActorLocation()) or nil end
   end)
 end
 local dying = {}
 function H.H(w, from) -- host: somebody took it
-  local i; if not w[1]:find("^_?ITEM_") or not (UnPos(w[2]) or w[2]:find("^@")) then U.Refuse(from, "bad ~H"); return end
-  local car, s = w[2]:match("^@([^:]+):(.+)$")
+  local i; if not w[1]:find("^_?ITEM_") or not (UnPos(w[2]) or w[2]:find("^[@&]")) then U.Refuse(from, "bad ~H"); return end
+  local car, s = w[2]:match("^[@&]([^:]+):(.+)$")
   for _, x in ipairs(Items()) do if not x.bTearOff and Name(x:GetClass()) == w[1] then
     if car then if Where(x) == w[2] then
       local near = UnPos(w[3] or ""); local d = near and Dist(x:GetAttachParentActor():K2_GetActorLocation(), near) or 0
       if not i or d < (U.takeFar or 0) then i = x; U.takeFar = d end
     end else local d = Dist(x:K2_GetActorLocation(), UnPos(w[2])); if d < 200 and (not i or d < Dist(i:K2_GetActorLocation(), UnPos(w[2]))) then i = x end end
   end end
-  if not i then P("taken but not found " .. w[1] .. " " .. w[2]); if TEST then for _, x in ipairs(Items()) do if Name(x:GetClass()) == w[1] then P("  there is " .. Where(x) .. " really " .. Pos(x:K2_GetActorLocation()) .. " tear " .. tostring(x.bTearOff) .. " parent " .. (ok(x:GetAttachParentActor()) and Name(x:GetAttachParentActor()) or "-")) end end end return end
-  if car then i:DetachItemFrom() end
+  if not i then P("taken but not found " .. w[1] .. " " .. w[2]); if sec - (U.takenAt and U.takenAt[w[1] .. w[2]] or -99) < 5 and ok(from) then from:ClientMessage("~I|X:" .. w[1] .. ":" .. w[2] .. "|lost=1", FName("UTN"), 0.0) end; if TEST then for _, x in ipairs(Items()) do if Name(x:GetClass()) == w[1] then P("  there is " .. Where(x) .. " really " .. Pos(x:K2_GetActorLocation()) .. " tear " .. tostring(x.bTearOff) .. " parent " .. (ok(x:GetAttachParentActor()) and Name(x:GetAttachParentActor()) or "-")) end end end return end
+  if car or ok(i:GetAttachParentActor()) then i:DetachItemFrom() end; U.takenAt = U.takenAt or {}; U.takenAt[w[1] .. w[2]] = sec
+  for _, x in ipairs(U.Hangers(i)) do x[1]:SetActorEnableCollision(false); x[1]:TearOff(); dying[#dying+1] = { x[1], sec + 3 } end
   i:SetActorHiddenInGame(true); i:SetActorEnableCollision(false); i:TearOff(); dying[#dying+1] = { i, sec + 3 }; P("taken " .. w[1] .. " " .. w[2])
 end
 local function Bury() for n = #dying, 1, -1 do local d = dying[n]; if sec >= d[2] then if ok(d[1]) then d[1]:K2_DestroyActor() end table.remove(dying, n) end end end
@@ -685,21 +711,23 @@ function U.GamePath(s, kind) -- "/Game/.../ITEM_x.ITEM_x_C": a clean path to a c
   local last = s:match("^/Game/[%w_/%-]+%.([%w_%-]+_C)$"); return last ~= nil and last:find(kind) ~= nil
 end
 function H.N(w, from) -- host: a thing comes back into the world
-  if not U.GamePath(w[1], "^_?ITEM_") or not (UnPos(w[2]) or w[2]:find("^@CAR_[%w_%-]+:.") or w[2]:find("^@Trailer[%w_%-]*:.")) then U.Refuse(from, "bad ~N"); return end
+  if not U.GamePath(w[1], "^_?ITEM_") or not (UnPos(w[2]) or w[2]:find("^@CAR_[%w_%-]+:.") or w[2]:find("^@Trailer[%w_%-]*:.") or w[2]:find("^&_?ITEM_[%w_%-]+:.")) then U.Refuse(from, "bad ~N"); return end
   local class = StaticFindObject(w[1]); if not ok(class) then LoadAsset(w[1]:match("^[^.]+")); class = StaticFindObject(w[1]) end
   if not ok(class) or not Name(class):find("^_?ITEM_") then P("unknown thing " .. w[1]); return end
-  local cname, s = w[2]:match("^@([^:]+):(.+)$"); local at, car = UnPos(w[2]), nil
+  local cname, s = w[2]:match("^[@&]([^:]+):(.+)$"); local at, car = UnPos(w[2]), nil
   if cname then local near = UnPos(w[5] or ""); if near then car = Nearest(All(cname), cname, near, 3000) else for _, c in ipairs(All(cname)) do car = c end end; if not car then return end; at = car:K2_GetActorLocation(); at.Z = at.Z + 200 end
   local i = World():SpawnActor(class, { X = at.X, Y = at.Y, Z = at.Z + (car and 0 or 5) }, { Pitch = 0, Yaw = U.Num(w[3], -1e4, 1e4, 0), Roll = 0 })
   if not ok(i) then P("could not make " .. w[1]); return end
-  local n = 0; for v in w[4]:gmatch("[^,]+") do n = n + 1; Try("value", function() if VALUES[n] then i:SetParameterCurrent(VALUES[n], U.Num(v, 0, 1e6, 0), false, 0) end end) end
-  if car then i:AttachItem(car, car.VehicleMesh, FName(s)) end
+  U.SetParams(i, w[4])
+  if car then local radio = s == "socCassette" and ok(car.childMagnitola) and car.childMagnitola.ChildActor; if radio and ok(radio) then i:AttachItem(car, car.VehicleMesh, FName(s)); radio:InsertCassette(i, false) else i:AttachItem(car, w[2]:sub(1, 1) == "&" and car.RootComponent or car.VehicleMesh, FName(s)) end end
+  for sock, path, v in (w[6] or ""):gmatch("([%w_]+)>([^>;]+)>([^;]*)") do if U.GamePath(path, "^_?ITEM_") then local c = U.ClassOf(path); local l = i:K2_GetActorLocation(); local x = ok(c) and World():SpawnActor(c, { X = l.X, Y = l.Y, Z = l.Z + 30 }, { Pitch = 0, Yaw = 0, Roll = 0 })
+    if x and ok(x) then U.SetParams(x, v); x:AttachItem(i, i.RootComponent, FName(sock)); x:SetReplicates(true); x:SetReplicateMovement(true); P("with " .. Name(c) .. " on it") end end end
   i:SetReplicates(true); i:SetReplicateMovement(true); P("back " .. Name(class) .. " " .. w[2])
 end
 
 -- ---------- doors, switches, boxes: what one player works, works for everybody
 local replay, pendingDoors = false, {}
-local WORKS = { "BP_Door_Universal_C", "OBJ_Switch_C", "BP_Container_Cardboard_C", "_ITEM_CarDoor_parent_C", "BP_PostContainer_C" }
+local WORKS = { "BP_Door_Universal_C", "OBJ_Switch_C", "BP_Container_Cardboard_C", "_ITEM_CarDoor_parent_C", "BP_PostContainer_C", "BP_Trasher_C", "BP_RecordPlayer_C", "OBJ_Tv_C" }
 local worked, workHook = {}, {}
 local function DoorKey(a) return Name(a:GetClass()) .. "|" .. (Socket(a) or "") end
 local function CaptureTripDoors(car)
@@ -735,15 +763,18 @@ end
 function U.CanWork(a) -- is it one of WORKS, or made from one?
   local k = ok(a) and a:GetClass(); for _ = 1, 12 do if not ok(k) then return false end; local n = Name(k); for _, c in ipairs(WORKS) do if n == c then return true end end; k = k:GetSuperStruct() end return false
 end
-local function Work(class, at, who)
+function U.PartOf(a, name) -- which part of it was pressed: the lid of the bin, the screen of the TV
+  if name then local good, c = pcall(function() return a[name] end); if good and type(c) == "userdata" and ok(c) then local mine2, o = pcall(function() return c:GetOwner() end); if mine2 and ok(o) and o:GetAddress() == a:GetAddress() then return c end end end return a.RootComponent
+end
+local function Work(class, at, who, part)
   local a = class ~= "" and Nearest(All(class), class, UnPos(at), 250); if a and not U.CanWork(a) then a = nil end; if not a then P("nothing to work: " .. class .. " " .. at); return end
-  replay = true; Try("work", function() a:DoInteract(a.RootComponent) end); replay = false; P("works " .. class .. " " .. at .. (class:find("CarDoor") and (" closed=" .. tostring(a.IsClosed)) or ""))
+  replay = true; Try("work", function() a:DoInteract(U.PartOf(a, part)) end); replay = false; P("works " .. class .. " " .. at .. (class:find("CarDoor") and (" closed=" .. tostring(a.IsClosed)) or ""))
 end
 local function HookWorks()
-  for _, c in ipairs(WORKS) do if workHook[c] ~= U.gen then local a = FindFirstOf(c); if ok(a) then
+  for _, c in ipairs(WORKS) do if c ~= "_ITEM_CarDoor_parent_C" and workHook[c] ~= U.gen then local a = FindFirstOf(c); if ok(a) then
     workHook[c] = U.gen; local k = a:GetClass(); while ok(k) and Name(k) ~= c do k = k:GetSuperStruct() end
-    local path = k:GetFullName():match("%s(.+)$") .. ":DoInteract"; if Fresh(path) then Try("workhook " .. c, function() RegisterHook(path, function(self) if replay or U.leaving then return end
-      Try("worked", function() local x = self:get(); local at = Pos(x:K2_GetActorLocation()); local n = Name(x:GetClass()); P("I work " .. n .. " " .. at); if HOST then ToAll("A|" .. n .. "|" .. at) else ToHost("A", n, at) end end) end) end); P("watch " .. c) end
+    local path = k:GetFullName():match("%s(.+)$") .. ":DoInteract"; if Fresh(path) then Try("workhook " .. c, function() RegisterHook(path, function(self, comp) if replay or U.leaving then return end
+      Try("worked", function() local x = self:get(); local at = Pos(x:K2_GetActorLocation()); local n = Name(x:GetClass()); P("I work " .. n .. " " .. at); local p = ""; pcall(function() local c = comp:get(); if ok(c) then p = c:GetFName():ToString() end end); if HOST then ToAll("A|" .. n .. "|" .. at .. "|c=" .. p) else ToHost("A", n, at, "c=" .. p) end end) end) end); P("watch " .. c) end
   end end end
 end
 function H.A(w, from)
@@ -752,10 +783,157 @@ function H.A(w, from)
     local a = w[1] ~= "" and Nearest(All(w[1]), w[1], UnPos(w[2]), 250); if a and not U.CanWork(a) then a = nil end
     local wanted = w[3] == "1"
     if a and a.IsClosed ~= wanted then replay = true; Try("set door state", function() a:DoInteract(a.RootComponent) end); replay = false; P("set car door " .. w[1] .. " closed=" .. tostring(a.IsClosed)) end
-  else Work(w[1], w[2]) end
-  if HOST and not w[3] then ToAll("A|" .. w[1] .. "|" .. w[2], Name(from)) end
+  else local part = w[3] and w[3]:match("^c=([%w_]+)$"); Work(w[1], w[2], nil, part); if HOST then ToAll("A|" .. w[1] .. "|" .. w[2] .. (part and "|c=" .. part or ""), Name(from)) end end
 end
 
+-- ---------- states: what is open, how full, how worn and which colour a thing has. The game keeps all of this in each game by itself: a hood that one player
+-- opened stayed shut for the others, fuel he poured in or repairs he made were seen by nobody else, and driving cost no fuel. The server's state counts.
+-- A thing is named by its car and its place on it (C:car:path), or by its kind and where it lies (L:class:x,y,z)
+U.OPENS = { _ITEM_CarHood_parent_C = { { "IsClosed" } }, _ITEM_CarTrunkDoor_parent_C = { { "IsOpened" } }, _ITEM_CarDoor_parent_C = { { "IsClosed" } }, _ITEM_Engine_parent_C = { { "CapIsOpen", "meshCap" } }, _ITEM_Radiator_parent_C = { { "CapOpened", "meshCap" } },
+  BP_CarGasTank_C = { { "IsOpened", "meshCap" } }, BP_CarSunVisor_C = { { "IsOpened" } }, BP_CarCeilLamp_C = { { "HandedSwitchedOn", "SM_CarCeilLamp" } }, BP_PostContainer_Door_C = { { "LeftOpened", "meshLeft" }, { "RightOpened", "meshRight" } }, BP_CarMagnitola_C = {}, BP_Vending_C = {}, BP_SandSecret_C = {}, __ITEM_Parent_C = {} }
+U.baseOf, U.st, U.toldTo, U.told, U.toldLoose = {}, {}, {}, {}, {}
+function U.Base(o) local k = o:GetClass(); local n = Name(k); local b = U.baseOf[n]; if b == nil then b = false; for _ = 1, 12 do if not ok(k) then break end; if U.OPENS[Name(k)] then b = Name(k); break end; k = k:GetSuperStruct() end; U.baseOf[n] = b end return b end
+function U.Params(i) local t = {}; pcall(function() i.Parameters_Current:ForEach(function(k, v) t[k:get():ToString()] = v:get() end) end); return t end
+function U.ParamText(i) local t = {}; for k, v in pairs(U.Params(i)) do t[#t+1] = k .. "=" .. string.format("%.0f", v) end; table.sort(t); return table.concat(t, ",") end
+function U.SetParams(i, text) for k, v in text:gmatch("([%w_ ]+)=(%-?%d+)") do Try("value", function() i:SetParameterCurrent(k, math.floor(U.Num(v, 0, 1e7, 0)), false, 0) end) end end
+function U.PaintOf(o) for _, n in ipairs({ "COMP_Painting", "COMP_Painting1" }) do local a, c = pcall(function() return o[n] end); if a and type(c) == "userdata" and ok(c) then return c end end end
+function U.Read(o) local t, b = {}, U.Base(o)
+  if b then for _, f in ipairs(U.OPENS[b]) do t[f[1]] = o[f[1]] and "1" or "0" end end
+  if b == "BP_CarGasTank_C" then t.Fuel = string.format("%.0f", o.Fuel) elseif b == "BP_CarMagnitola_C" then t.pause = o.InPause and "1" or "0"; t.vol = string.format("%.2f", o.NowVolume)
+  elseif b == "BP_Vending_C" then t.left = tostring(o.ItemsCount) elseif b == "BP_SandSecret_C" then t.z = string.format("%.0f", U.SandLeft(o))
+  elseif b and not b:find("^BP_") then for k, v in pairs(U.Params(o)) do t["#" .. k] = string.format("%.0f", v) end end
+  local p = b ~= "BP_CarGasTank_C" and U.PaintOf(o); if p then local c = p.MyColor; t.col = string.format("%.3f,%.3f,%.3f,%.2f", c.R, c.G, c.B, p.MyMetallic) end
+  return t end
+function U.SandLeft(o) local z = 60; o.ParametersCurrent:ForEach(function(k, v) if k:get():ToString() == "ScaleZ" then z = tonumber(v:get()) or 0 end end); return z end
+function U.IsAmount(f) return f == "Fuel" or f:sub(1, 1) == "#" end
+function U.Write(o, f, v) local b = U.Base(o)
+  if f == "col" then local r, g, l, m = v:match("^([%d%.]+),([%d%.]+),([%d%.]+),([%d%.]+)$"); local p = U.PaintOf(o); if r and p then p:LoadColor({ R = U.Num(r, 0, 100, 0), G = U.Num(g, 0, 100, 0), B = U.Num(l, 0, 100, 0), A = 1.0 }, U.Num(m, 0, 1, 0)) end
+  elseif f == "Fuel" and b == "BP_CarGasTank_C" then o.Fuel = math.floor(U.Num(v, 0, o.Fuel_Max > 0 and o.Fuel_Max or 1e7, o.Fuel))
+  elseif f:sub(1, 1) == "#" then o:SetParameterCurrent(f:sub(2), math.floor(U.Num(v, 0, 1e7, 0)), false, 0)
+  elseif f == "left" and b == "BP_Vending_C" then o.ItemsCount = math.floor(U.Num(v, 0, 100, 0))
+  elseif f == "z" and b == "BP_SandSecret_C" then for _ = 1, 12 do if o.bActorIsBeingDestroyed or U.SandLeft(o) <= U.Num(v, 0, 100, 0) + 4 then break end; o:Dig(0.1, {}) end -- somebody digs there
+  elseif f == "pause" then o:SetIsPause(v == "1") elseif f == "vol" then o:SetVolume(U.Num(v, 0, 1, 0.5))
+  elseif b then for _, x in ipairs(U.OPENS[b]) do if x[1] == f and (o[f] and "1" or "0") ~= v then o:DoInteract(x[2] and o[x[2]] or o.RootComponent) end end end end
+function U.Quiet(what, f) -- the game puts a part on "with the hands of the hero", and it takes the first thing out of my hands when somebody else did it
+  if not HOST then for _, h in ipairs(All("BP_Hero_C")) do if not (mine and ok(mine) and h:GetAddress() == mine:GetAddress()) then U.other = h; break end end end
+  local r = Try(what, f); U.other = nil; return r end
+function U.CarThings(car) local t, out = { ["~body"] = car }, {}; for k, i in pairs(U.PartsOf(car)) do t[k] = i end
+  car:GetAttachedActors(out, true); for _, x in ipairs(out) do if type(x) == "userdata" and x.get then x = x:get() end; if ok(x) then local n = Name(x):match("^child(%w+)_GEN"); if n and U.Base(x) then t["~" .. n] = x end end end
+  return t end
+function U.StateMine(car, o) -- did I do this, with a tool or at the wheel?
+  local h = MyHero(); if not h then return false end; if car and ok(h.ImInCar) and h.ImInCar:GetAddress() == car:GetAddress() then return true end
+  return os.clock() - (U.toolAt or -9) < 2.5 and Dist(h:K2_GetActorLocation(), o:K2_GetActorLocation()) < 700 end
+function U.FarOff(a, b) a, b = tonumber(a) or 0, tonumber(b) or 0; return math.abs(a - b) > math.max(20, math.abs(b) * 0.005) end
+function U.StateOf(key, o, told, car) -- joiner: compare one thing with what I last saw and with what the server says
+  local id, now = o:GetAddress() .. Name(o), os.clock(); local r = U.st[id]; if not r then r = { born = now, f = {} }; U.st[id] = r end; r.at = now
+  local say = {}
+  for f, v in pairs(U.Read(o)) do local s, want, amount = r.f[f], told and told[f], U.IsAmount(f); if not s then s = { seen = v }; r.f[f] = s end
+    if now < (s.hold or 0) then s.seen = v
+    elseif want and (want ~= s.told or now < r.born + 3 and v ~= want and not (amount and not U.FarOff(v, want))) then s.told = want
+      if v ~= want then U.Quiet("state", function() U.Write(o, f, want) end); s.hold = now + 1.5; s.seen = want end
+    elseif v ~= s.seen and now > r.born + 3 then
+      if amount then
+        if U.StateMine(car, o) then if (U.FarOff(v, s.seen) or tonumber(v) == 0) and now > (s.sent or -9) + 1.5 then say[#say+1] = f .. "=" .. v; s.seen, s.told, s.sent = v, v, now; if told then told[f] = v end end
+        elseif want and math.abs((tonumber(v) or 0) - (tonumber(want) or 0)) > 1500 then U.Quiet("state", function() U.Write(o, f, want) end); s.seen = want
+        elseif want then s.seen = v end
+      elseif f ~= "col" or U.StateMine(car, o) then say[#say+1] = f .. "=" .. v; s.seen, s.told = v, v; if told then told[f] = v end; P("I changed " .. key .. " " .. f .. " to " .. v) end
+    end
+  end
+  if #say > 0 then ToHost("I", key, table.concat(say, ";")) end
+end
+function U.LooseTold(class, at) local best, far; for _, e in ipairs(U.toldLoose[class] or {}) do local d = Dist(e.at, at); if d < 40 and (not far or d < far) then best, far = e, d end end return best end
+function U.MyStates() -- joiner
+  local h = MyHero(); if not h then return end; local at = h:K2_GetActorLocation()
+  local t = {}; for n, i in pairs(Held()) do t[#t+1] = n .. U.ParamText(i) end; table.sort(t); t = table.concat(t); if t ~= U.toolWas then if U.toolWas and #t > 0 and #U.toolWas > 0 and t:gsub("%d", "") == U.toolWas:gsub("%d", "") then U.toolAt = os.clock() end; U.toolWas = t end
+  for _, c in ipairs(All("Pawn")) do local key = U.keyOf[Name(c)]; if key and Name(c:GetClass()):find("^CAR_") and Dist(c:K2_GetActorLocation(), at) < 12000 then
+    U.Later("state " .. key, function() if not ok(c) or c.bActorIsBeingDestroyed then return end; local all = U.CarThings(c); local radio, tape = all["~Magnitola"], all.socCassette
+      if radio then if tape and not ok(radio.MyCassette) then U.Quiet("tape", function() radio:InsertCassette(tape, true) end); P("tape in the radio of " .. key) elseif not tape and not ok(radio.MyCassette) and ok(radio.Audio) and radio.Audio:IsPlaying() then radio.Audio:Stop() end end
+      for path, o in pairs(all) do local k = key .. ":" .. path; U.told[k] = U.told[k] or {}; Try("car state", U.StateOf, "C:" .. k, o, U.told[k], c) end end) end end
+end
+function U.LooseStates(near, f) -- things that lie about, and doors that belong to no car: f(thing, class, place)
+  local function One(i) if i.bTearOff or i.bHidden or i.bActorIsBeingDestroyed then return end; local l = i:K2_GetActorLocation(); if not near(l) then return end
+    local p = i:GetAttachParentActor(); if ok(p) and not Name(p:GetClass()):find("^_?ITEM_") then return end; if ok(p) and ok(p:GetAttachParentActor()) then return end
+    f(i, Name(i:GetClass()), l) end
+  U.Each("loose states", "__ITEM_Parent_C", One, function() for _, k in ipairs({ "BP_PostContainer_Door_C", "BP_Vending_C", "BP_SandSecret_C" }) do U.Each("loose " .. k, k, One) end end) end
+function U.MyLoose() -- joiner
+  local h = MyHero(); if not h then return end; local at, held = h:K2_GetActorLocation(), Held()
+  U.LooseStates(function(l) return math.abs(l.X - at.X) + math.abs(l.Y - at.Y) < 2500 end, function(i, class, l) if i.Role == 3 and class:find("^_?ITEM_") or held[Name(i)] then return end
+    local e = U.LooseTold(class, l); if not e then return end; U.StateOf("L:" .. class .. ":" .. Pos(l), i, e.f)
+    if e.f.sell == "1" and not i.IsSelling and not i.InHand then i.IsSelling = true; if (tonumber(e.f.price) or 0) > 0 then i.Price = math.floor(tonumber(e.f.price)) end
+      local s, far; for _, x in ipairs(All("BP_ItemShopper_C")) do local d = Dist(x:K2_GetActorLocation(), l); if d < 60 and (not far or d < far) then s, far = x, d end end
+      U.goods[Name(i)] = i.Price; if s then s.MyItem = i; i.MyShopper = s; Try("price", function() s:SetPrice(); U.goods[Name(i)] = i.Price end) end end end)
+  for _, v in ipairs(All("BP_Vending_C")) do if v.ImBusy and Dist(v:K2_GetActorLocation(), at) < 800 then U.menuAt = sec end end end -- what a machine gives me is for everybody
+function U.TellState(pc, key, id, t) -- server: what this player does not know yet
+  local who = Name(pc); local c = U.toldTo[who]; if not c then c = {}; U.toldTo[who] = c end; local k, say, now = c[key], {}, os.clock()
+  if not k or k.id ~= id then k = { id = id, f = {}, at = {} }; c[key] = k end
+  for f, v in pairs(t) do local was = k.f[f]; if was ~= v and (not was or not U.IsAmount(f) or U.FarOff(v, was) and now > (k.at[f] or -9) + 2) then k.f[f] = v; k.at[f] = now; say[#say+1] = f .. "=" .. v end end
+  if #say > 0 then pc:ClientMessage("~I|" .. key .. "|" .. table.concat(say, ";"), FName("UTN"), 0.0) end end
+function U.Guests() local t = {}; for _, pc in ipairs(All("PlayerController")) do if not pc:IsLocalPlayerController() and ok(pc.Pawn) and not U.leftBy[Name(pc)] then t[#t+1] = { pc, pc.Pawn:K2_GetActorLocation() } end end return t end
+U.leftBy, U.goods, U.nested = {}, {}, {}
+function U.HostStates() -- server
+  local g = U.Guests(); if #g == 0 then return end
+  for _, x in ipairs(g) do for _, y in ipairs(g) do local v = U.sits[Name(y[1])]; if v and x ~= y and ok(y[1].PlayerState) then U.TellState(x[1], "P:" .. y[1].PlayerState.PlayerId .. ":sit", Name(y[1]), { sit = v }) end end end
+  for _, c in ipairs(All("Pawn")) do if Name(c:GetClass()):find("^CAR_") then local l, near = c:K2_GetActorLocation(), false; for _, x in ipairs(g) do if Dist(l, x[2]) < 12000 then near = true end end
+    if near then local key = Name(c); U.Later("state " .. key, function() if not ok(c) or c.bActorIsBeingDestroyed then return end; local l2, guests = c:K2_GetActorLocation(), U.Guests()
+      for path, o in pairs(U.CarThings(c)) do local t = U.Read(o); for _, x in ipairs(guests) do if Dist(l2, x[2]) < 12000 then U.TellState(x[1], "C:" .. key .. ":" .. path, Name(o), t) end end end end) end end end
+end
+function U.HostLoose() local g, sent = U.Guests(), 0; if #g == 0 then return end; U.lay = U.lay or {}
+  U.LooseStates(function(l) for _, x in ipairs(g) do if math.abs(l.X - x[2].X) + math.abs(l.Y - x[2].Y) < 3000 then return true end end end, function(i, class, l)
+    local id, p = i:GetAddress(), Pos(l); if U.lay[id] ~= p then U.lay[id] = p return end -- still moving
+    local t = U.Read(i); if class:find("^_?ITEM_") then t.sell = i.IsSelling and "1" or "0"; if i.IsSelling then t.price = tostring(i.Price) end end
+    for _, x in ipairs(U.Guests()) do if math.abs(l.X - x[2].X) + math.abs(l.Y - x[2].Y) < 3000 then U.TellState(x[1], "L:" .. class .. ":" .. p, Name(i), t) end end end) end
+function U.Named(key, near, far) -- server: the thing that a message means
+  local kind, a, b = key:match("^(%u):([%w_%-]+):(.+)$"); if kind == "C" then for _, c in ipairs(All("Pawn")) do if Name(c) == a and Name(c:GetClass()):find("^CAR_") and Dist(c:K2_GetActorLocation(), near) < far then return U.CarThings(c)[b] end end
+  elseif kind == "L" then local at = UnPos(b); if at and Dist(at, near) < far then local o = Nearest(All(a), a, at, 150); return o end end end
+function H.I(w, from)
+  if not HOST then local kind, a, b = w[1]:match("^(%u):([^:]+):(.+)$"); local e
+    if kind == "P" then U.sitTold[a] = w[2]:match("^sit=([%-%d%.,]+)$"); return end
+    if kind == "X" then U.Lost(a, b); return end
+    if kind == "C" then local k = a .. ":" .. b; U.told[k] = U.told[k] or {}; e = U.told[k] elseif kind == "L" then local at = UnPos(b); if not at then return end; U.toldLoose[a] = U.toldLoose[a] or {}
+      for _, x in ipairs(U.toldLoose[a]) do if Dist(x.at, at) < 8 then e = x.f; break end end; if not e then local l = U.toldLoose[a]; e = {}; l[#l+1] = { at = at, f = e }; if #l > 150 then table.remove(l, 1) end end end
+    if e then for f, v in w[2]:gmatch("([^=;]+)=([^;]*)") do e[f] = v end end return end
+  local pawn = ok(from) and from.Pawn; if not ok(pawn) or #w[2] > 500 then return end
+  if w[1] == "P:me:sit" then local v = w[2]:match("^sit=(%-?%d+,%-?%d+,%-?%d+,%-?%d+,[01])$"); local p = v and UnPos(v:match("^(.+),[^,]+,[^,]+$")); U.sits[Name(from)] = p and Dist(p, pawn:K2_GetActorLocation()) < 1000 and v or "0"; return end
+  local o = U.Named(w[1], pawn:K2_GetActorLocation(), 3500); if not o or not ok(o) or not U.Base(o) and not Name(o:GetClass()):find("^CAR_") then if U.nothingAt ~= sec then U.nothingAt = sec; P("state of nothing " .. w[1]:sub(1, 80)) end; return end
+  local have, c = U.Read(o), U.toldTo[Name(from)]; c = c and c[w[1]]
+  for f, v in w[2]:gmatch("([^=;]+)=([^;]*)") do if have[f] and (f == "col" and v:match("^[%d%.]+,[%d%.]+,[%d%.]+,[%d%.]+$") or v:match("^%d+%.?%d*$")) then Try("state", U.Write, o, f, v); if c then c.f[f] = v end; if not U.IsAmount(f) then P("state " .. w[1] .. " " .. f .. "=" .. v) end end end
+end
+U.sitTold, U.sits, U.sitDone = {}, {}, {}
+function U.MySeat() -- joiner: the game does not show the others that I sit
+  local h = MyHero(); if not h then return end; local say = "0"
+  if h.ImSitting and not ok(h.ImInCar) then local best, far; for _, x in ipairs(All("BP_RestPlace_C")) do local d = Dist(x:K2_GetActorLocation(), h:K2_GetActorLocation()); if d < 250 and (not far or d < far) then best, far = x, d end end
+    local lie = best and Name(best:GetClass()):find("Bed") and best.CHAR_Hero_Sleep
+    if lie and ok(lie) then say = Pos(lie:K2_GetComponentLocation()) .. "," .. string.format("%.0f", lie:K2_GetComponentRotation().Yaw) .. ",1"
+    elseif best and ok(best.Arrow) then say = Pos(best.Arrow:K2_GetComponentLocation()) .. "," .. string.format("%.0f", best.Arrow:K2_GetComponentRotation().Yaw) .. ",0" end end
+  if say ~= U.sitSaid and (say ~= "0" or U.sitSaid) then U.sitSaid = say; ToHost("I", "P:me:sit", "sit=" .. say) end end
+function U.OthersSit() -- everybody else who sits on a chair or a bed: the game's own sitting pose
+  local me = MyHero(); for _, h in ipairs(All("BP_Hero_C")) do local ps, id = h.PlayerState, Name(h)
+    if ok(ps) and not (me and me:GetAddress() == h:GetAddress()) and ok(h.childCharacter) then local v = U.sitTold[tostring(ps.PlayerId)]; if v == "0" then v = nil end; local body = h.childCharacter.ChildActor
+      if ok(body) and v ~= U.sitDone[id] and not ok(h.ImInCar) then U.sitDone[id] = v
+        if v then U.OnChair(body, v); P("sits " .. id .. " " .. v) else U.StandUp(body); U.Restand(h, body); P("stands " .. id) end end end end end
+function U.Lost(class, at) -- joiner: somebody else was a moment faster
+  for id, m in pairs(U.mineItem()) do if ok(m.item) and Name(m.item:GetClass()) == class and (lastPos[id] or "") == at then U.mineItem()[id] = nil; local paid = U.goods[id]; local ps = MyPC().PlayerState
+    if paid and paid > 0 and ok(ps) then ps.Money = ps.Money + paid end; local h = MyHero(); if h and m.item.InHand then Try("lost", function() h:UnsetItemFromHand() end) end; m.item:K2_DestroyActor(); P("somebody else was faster: " .. class); return end end end
+function U.CashWatch() -- joiner: the game takes the cash away in my game only
+  local ps = MyPC(); ps = ps and ps.PlayerState; if not ok(ps) then return end; local h = MyHero(); if not h then return end; local at, now, seen = h:K2_GetActorLocation(), ps.Money, {}
+  for _, m in ipairs(All("ITEM_Money_C")) do local l = m:K2_GetActorLocation(); if m.Role == 1 and Dist(l, at) < 1500 then seen[Name(m)] = Pos(l) end end
+  if U.cashGen == U.gen and now > (U.cashWas or now) then for n, p in pairs(U.cash or {}) do if not seen[n] then ToHost("H", "ITEM_Money_C", p, ""); P("took cash " .. p) end end end
+  U.cash, U.cashWas, U.cashGen = seen, now, U.gen end
+LoopAsync(HOST and 500 or 350, function() ExecuteInGameThread(function() if crossing or U.leaving or serverTraveling or not readyAt or sec < readyAt + 4 then return end; U.stateRound = (U.stateRound or 0) + 1
+  if HOST then Try("states", U.HostStates); if U.stateRound % 2 == 0 then Try("loose", U.HostLoose) end
+  else Try("cash", U.CashWatch); Try("seat", U.MySeat); Try("others sit", U.OthersSit); Try("states", U.MyStates); if U.stateRound % 3 == 0 then Try("loose", U.MyLoose) end; if U.stateRound % 100 == 0 then local t = os.clock() - 60; for k, r in pairs(U.st) do if r.at < t then U.st[k] = nil end end end end end) return false end)
+
+-- Whoever stands on something movable tells the server his place measured from that thing. A mound of sand or a machine is made in each game by itself, the server
+-- does not know the one I stand on, and took me to be at the middle of the map. On things that do not count as movable the real place is told
+U.firm = {}
+function U.Firm(c) if c.Mobility == 2 then c.Mobility = 1 end end
+if not HOST then
+  LoopAsync(50, function() if U.leaving or crossing or not readyAt then return false end; ExecuteInGameThread(function() if U.leaving or crossing then return end; Try("base", function() local h = MyHero(); local b = h and h.BasedMovement.MovementBase
+    if b and ok(b) and b.Mobility == 2 then local o = b:GetOwner(); if ok(o) and o.Role == 3 and not o.bNetStartup then U.Firm(b); P("standing on " .. Name(o)) end end end) end) return false end)
+  LoopAsync(2000, function() if U.leaving or crossing or not readyAt then return false end; ExecuteInGameThread(function() if U.leaving or crossing then return end
+    U.Each("firm", "_BP_SavedObject_Parent_C", function(a, n, id) if U.firm[id] == n then return end; U.firm[id] = n; if a.Role ~= 3 then return end
+      for _, x in ipairs(a:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.StaticMeshComponent"))) do if type(x) == "userdata" and x.get then x = x:get() end; if ok(x) then U.Firm(x) end end end) end) return false end)
+end
 -- ---------- money and needs of each player, kept by the host in one small file per name
 local STATS, restored, lastStats = { "Money", "StatHealth", "StatHungry", "StatThirst", "StatSleep", "DistanceTraveled" }, false, nil
 function U.SafeName(n) n = n:sub(1, 60); local s = n:upper(); if s == "" or s == "CON" or s == "PRN" or s == "AUX" or s == "NUL" or s:find("^COM%d$") or s:find("^LPT%d$") then return "_" .. n end return n end -- Windows keeps these names for itself
@@ -1852,8 +2030,7 @@ local function ShareThings()
   local function One(a, n, id)
     if shared[id] ~= n then shared[id] = n
       local k = Name(a:GetClass())
-      if k:find("^_?ITEM_") and a.IsSelling then shared[id] = nil
-      elseif k:find("^_?ITEM_") or k:find("^_?TRAILER") or k:find("^Trailer") then
+      if k:find("^_?ITEM_") or k:find("^_?TRAILER") or k:find("^Trailer") then
         nshared = nshared + 1; if not a.bReplicates then a:SetReplicates(true) end; a:SetReplicateMovement(true)
       end
     end
@@ -1878,6 +2055,7 @@ local function CountThings() local n, by = 0, {}
 
 -- ---------- a new map: forget everything about the old one
 local function Reset()
+  U.st, U.toldTo, U.told, U.toldLoose, U.lay, U.other, U.cash, U.sitTold, U.sits, U.sitDone, U.sitSaid, U.goods, U.takenAt, U.nested, U.firm = {}, {}, {}, {}, {}, nil, nil, {}, {}, {}, nil, {}, nil, {}, {}
   -- Everything below holds actors or components of the old world. After the map change they are freed, and a
   -- Lua reference to freed memory crashes the game the next time anything (even IsValid) looks at it.
   if trip then
@@ -1909,7 +2087,7 @@ local function NewWorld(world, gs)
   Reset()
 end
 -- ---------- once a second
-P("loaded as " .. ROLE .. " (UTSNet travel fix build 20)")
+P("loaded as " .. ROLE .. " (UTSNet travel fix build 21)")
 P(U.gameTimers and "timers: on the game thread" or "WARNING: this UE4SS is too old for game-thread timers (needs 4.0.0); expect a memory leak and random exits")
 -- the save remembers "I sit in that car": with several players everybody would sit in it
 local CARFIELD, freedFor = "InCar_52_14A9127B4BCE4F363B912EB78A06B85D", nil

@@ -70,6 +70,8 @@ Your money and health are saved on the server under your account. New players st
 
 - The game itself sometimes crashes while it starts (about 2 in 100 starts, also without mods). The launcher starts it again by itself.
 - Not properly tested yet: trailers in tunnels, four people in the Huntress, very long sessions, many players over the internet, hosting for players on other internet connections.
+- Sleeping rests you, but does not skip the night.
+- Other players may not see: hats, window tint, the wall stand, burning flares, and what the cat, the record player and the TV do.
 - If the server is off, the launcher shows it as `offline`. It runs on a home PC, so it is not always on.
 
 ## Something doesn't work?
